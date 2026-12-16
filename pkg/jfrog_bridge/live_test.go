@@ -26,7 +26,7 @@ import (
 //
 //	go test -tags integration ./pkg/jfrog_bridge/ -run TestLocalPublish_SpringCore -v
 func TestLocalPublish_SpringCore(t *testing.T) {
-	cfg := jfrogLiveConfig(t)
+	cfg, entry := jfrogLiveConfig(t)
 
 	jarPath := testdataPath("registry", "org", "springframework",
 		"spring-core", "5.3.18.rhlw-00003", "spring-core-5.3.18.rhlw-00003.jar")
@@ -54,12 +54,12 @@ func TestLocalPublish_SpringCore(t *testing.T) {
 		maxRetries:  0,
 	}
 
-	jfrog := newJFrogClient(cfg)
-	handler := newJFrogHandler(registry, jfrog, "")
+	jfrog := newJFrogClient(cfg, entry.CatalogRepo)
+	handler := newTestJFrogHandler(registry, jfrog, entry.RegistryURL)
 
 	rem := Remediation{
-		GroupID:     "org.springframework",
-		ArtifactID:  "spring-core",
+		Namespace:   "org.springframework",
+		Name:        "spring-core",
 		Version:     "5.3.18.rhlw-00003",
 		BaseVersion: "5.3.18",
 		CVEsFixed:   []string{"CVE-2025-41249"},
@@ -70,7 +70,7 @@ func TestLocalPublish_SpringCore(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Log("pipeline completed")
-	t.Log("verify at: " + jfrogCatalogUIURL(cfg, "org/springframework/spring-core/5.3.18.rhlw-00003"))
+	t.Log("verify at: " + jfrogCatalogUIURL(cfg, entry, "org/springframework/spring-core/5.3.18.rhlw-00003"))
 }
 
 // TestLivePublish_SpringCore runs the full end-to-end pipeline: fetches
@@ -89,18 +89,18 @@ func TestLocalPublish_SpringCore(t *testing.T) {
 //
 //	go test -tags integration ./pkg/jfrog_bridge/ -run TestLivePublish_SpringCore -v
 func TestLivePublish_SpringCore(t *testing.T) {
-	cfg := jfrogLiveConfig(t)
-	if cfg.RegistryUsername == "" || cfg.RegistryPassword == "" {
+	cfg, entry := jfrogLiveConfig(t)
+	if entry.RegistryUsername == "" || entry.RegistryPassword == "" {
 		t.Skip("clients.lightwell credentials not set; skipping")
 	}
 
-	registry := newRegistryClient(cfg.registryConfig)
-	jfrog := newJFrogClient(cfg)
-	handler := newJFrogHandler(registry, jfrog, "")
+	registry := newRegistryClient(entry.registryConfig)
+	jfrog := newJFrogClient(cfg, entry.CatalogRepo)
+	handler := newTestJFrogHandler(registry, jfrog, entry.RegistryURL)
 
 	rem := Remediation{
-		GroupID:     "org.springframework",
-		ArtifactID:  "spring-core",
+		Namespace:   "org.springframework",
+		Name:        "spring-core",
 		Version:     "5.3.18.rhlw-00003",
 		BaseVersion: "5.3.18",
 		CVEsFixed:   []string{"CVE-2025-41249"},
@@ -111,25 +111,32 @@ func TestLivePublish_SpringCore(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Log("pipeline completed")
-	t.Log("verify at: " + jfrogCatalogUIURL(cfg, "org/springframework/spring-core/5.3.18.rhlw-00003"))
+	t.Log("verify at: " + jfrogCatalogUIURL(cfg, entry, "org/springframework/spring-core/5.3.18.rhlw-00003"))
 }
 
 // jfrogLiveConfig loads the JFrog bridge config (config.yaml plus env
-// overrides) and skips the test when the catalog settings are incomplete.
-func jfrogLiveConfig(t *testing.T) jfrogConfig {
+// overrides) and its java-remediated entry, and skips the test when the
+// catalog settings are incomplete.
+func jfrogLiveConfig(t *testing.T) (jfrogConfig, ecosystemEntry) {
 	t.Helper()
 	cfg := loadJFrogConfig()
 	if cfg.CatalogToken == "" {
 		t.Skip("jfrog_bridge.catalog_token not set; skipping")
 	}
-	if cfg.CatalogURL == "" || cfg.CatalogRepo == "" {
-		t.Skip("jfrog_bridge.catalog_url or catalog_repo not set; skipping")
+	ecosystems, err := loadJFrogEcosystems()
+	require.NoError(t, err)
+	entry, err := ecosystems.lookup(defaultEventType, false)
+	if err != nil {
+		t.Skipf("%v; skipping", err)
 	}
-	return cfg
+	if cfg.CatalogURL == "" || entry.CatalogRepo == "" {
+		t.Skip("jfrog_bridge.catalog_url or the java-remediated catalog_repo not set; skipping")
+	}
+	return cfg, entry
 }
 
 // jfrogCatalogUIURL returns the Artifactory UI link for a path in the
-// configured catalog repo.
-func jfrogCatalogUIURL(cfg jfrogConfig, repoPath string) string {
-	return strings.TrimSuffix(cfg.CatalogURL, "/") + "/ui/repos/tree/General/" + cfg.CatalogRepo + "/" + repoPath
+// entry's catalog repo.
+func jfrogCatalogUIURL(cfg jfrogConfig, entry ecosystemEntry, repoPath string) string {
+	return strings.TrimSuffix(cfg.CatalogURL, "/") + "/ui/repos/tree/General/" + entry.CatalogRepo + "/" + repoPath
 }

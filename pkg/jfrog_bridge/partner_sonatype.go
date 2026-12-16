@@ -13,9 +13,6 @@ const (
 	vexDir              = "vex"
 )
 
-// optionalClassifiers are classified JARs added to the bundle when published.
-var optionalClassifiers = []string{"sources", "javadoc"}
-
 var sonatypePartner = partner{
 	name:            sonatypePartnerName,
 	displayName:     "Sonatype",
@@ -28,98 +25,69 @@ var sonatypePartner = partner{
 		if err != nil {
 			return nil, err
 		}
-		return newSonatypeHandler(newRegistryClient(cfg.registryConfig), uploader), nil
+		ecosystems, err := loadSonatypeEcosystems()
+		if err != nil {
+			return nil, err
+		}
+		logEcosystems(sonatypePartnerName, ecosystems)
+		routes := make([]sonatypeRoute, 0, len(ecosystems))
+		for _, entry := range ecosystems {
+			routes = append(routes, sonatypeRoute{entry: entry, registry: newRegistryClient(entry.registryConfig)})
+		}
+		return newSonatypeHandler(uploader, routes), nil
 	},
+}
+
+// sonatypeRoute is everything the Sonatype handler needs for one event type.
+type sonatypeRoute struct {
+	entry    ecosystemEntry
+	registry RegistryClient
 }
 
 // sonatypeHandler delivers a flat zip bundle, the SBOM, its signature, and
 // the VEX document to the partner-owned S3 bucket.
 type sonatypeHandler struct {
-	registry RegistryClient
-	s3       S3Uploader
+	s3     S3Uploader
+	routes map[string]sonatypeRoute
 }
 
-func newSonatypeHandler(registry RegistryClient, s3 S3Uploader) *sonatypeHandler {
-	return &sonatypeHandler{registry: registry, s3: s3}
+func newSonatypeHandler(s3 S3Uploader, routes []sonatypeRoute) *sonatypeHandler {
+	h := &sonatypeHandler{s3: s3, routes: map[string]sonatypeRoute{}}
+	for _, r := range routes {
+		h.routes[r.entry.EventType] = r
+	}
+	return h
 }
 
 func (h *sonatypeHandler) Name() string { return sonatypePartnerName }
 
+func (h *sonatypeHandler) Ecosystems() ecosystemSet {
+	set := ecosystemSet{}
+	for eventType, r := range h.routes {
+		set[eventType] = r.entry
+	}
+	return set
+}
+
 // Process runs the full Sonatype pipeline for a single remediation.
 func (h *sonatypeHandler) Process(ctx context.Context, rem Remediation) error {
 	partner := h.Name()
+	route, ok := h.routes[normalizeEventType(rem.EventType)]
+	if !ok {
+		return fmt.Errorf("event_type %q is not configured for %s", normalizeEventType(rem.EventType), partner)
+	}
 
-	// 1a. Fetch JAR from registry
-	logPartnerPipeline(partner, rem, "fetching JAR from registry")
-	jarData, jarSHA256, err := h.registry.FetchJAR(ctx, rem.GroupID, rem.ArtifactID, rem.Version)
+	// 1-4. Fetch and verify the package files, OSV, SBOM, and VEX.
+	fs, err := fetchFileSet(ctx, partner, route.registry, route.entry, rem, fetchOptions{classifiers: true})
 	if err != nil {
-		return fmt.Errorf("fetch JAR: %w", err)
+		return err
 	}
-
-	// 1b. Verify JAR integrity against notification checksum
-	jarFilename := fmt.Sprintf("%s-%s.jar", rem.ArtifactID, rem.Version)
-	if err := verifyJARChecksum(jarFilename, jarSHA256, rem.Checksums); err != nil {
-		return fmt.Errorf("checksum verification: %w", err)
-	}
-
-	logPartnerPipeline(partner, rem, "fetching POM from registry")
-	pomData, err := h.registry.FetchPOM(ctx, rem.GroupID, rem.ArtifactID, rem.Version)
+	vexName, err := sonatypeVEXName(fs.VEXCVEID, fs.VEXTimestamp)
 	if err != nil {
-		return fmt.Errorf("fetch POM: %w", err)
+		return fmt.Errorf("fetch VEX %s: %w", fs.VEX.Filename, err)
 	}
-
-	bundleFiles := []bundleFile{
-		{Name: jarFilename, Data: jarData},
-		{Name: fmt.Sprintf("%s-%s.pom", rem.ArtifactID, rem.Version), Data: pomData},
-	}
-	for _, classifier := range optionalClassifiers {
-		logPartnerPipeline(partner, rem, "fetching classified JAR from registry", pipelineLogStr("classifier", classifier))
-		data, err := h.registry.FetchClassifier(ctx, rem.GroupID, rem.ArtifactID, rem.Version, classifier)
-		if err != nil {
-			return fmt.Errorf("fetch %s JAR: %w", classifier, err)
-		}
-		if data == nil {
-			continue
-		}
-		bundleFiles = append(bundleFiles, bundleFile{
-			Name: fmt.Sprintf("%s-%s-%s.jar", rem.ArtifactID, rem.Version, classifier),
-			Data: data,
-		})
-	}
-
-	// 2. Fetch OSV records
-	logPartnerPipeline(partner, rem, "fetching OSV records from registry", pipelineLogStr("base_version", rem.BaseVersion))
-	osvRecords, err := h.registry.FetchOSVRecords(ctx, rem.GroupID, rem.ArtifactID, rem.BaseVersion)
-	if err != nil {
-		return fmt.Errorf("fetch OSV records: %w", err)
-	}
-
-	// 2b. Validate OSV records contain only public CVEs
-	if err := ValidateOSVRecords(osvRecords); err != nil {
-		return fmt.Errorf("content embargo check: %w", err)
-	}
-
-	// 3. Fetch the enriched SBOM and its RADAS signature from Pulp Maven.
-	logPartnerPipeline(partner, rem, "fetching SBOM from registry")
-	sbomData, sbomASC, err := h.registry.FetchSBOM(ctx, rem.GroupID, rem.ArtifactID, rem.Version)
-	if err != nil {
-		return fmt.Errorf("fetch SBOM: %w", err)
-	}
-
-	// 4. Fetch the VEX whose BOM-Link matches this SBOM and name it for delivery.
-	serial, err := sbomSerialNumber(sbomData)
-	if err != nil {
-		return fmt.Errorf("sbom serialNumber: %w", err)
-	}
-	logPartnerPipeline(partner, rem, "fetching VEX from registry", pipelineLogStr("sbom_serial", serial))
-	vexDoc, err := h.registry.FetchVEX(ctx, rem.CVEsFixed, rem.GroupID, rem.ArtifactID, rem.Version, serial, sbomTimestamp(sbomData))
-	if err != nil {
-		return fmt.Errorf("fetch VEX: %w", err)
-	}
-	vexName, err := sonatypeVEXName(vexDoc)
-	if err != nil {
-		return fmt.Errorf("fetch VEX %s: %w", vexDoc.Filename, err)
-	}
+	sbomData := fs.SBOM.Data
+	sbomASC := fs.SBOM.Signature
 
 	// 5. Derive the bucket layout from the SBOM and check it describes this artifact.
 	coords, err := parseBOMCoordinates(sbomData, rem)
@@ -130,7 +98,11 @@ func (h *sonatypeHandler) Process(ctx context.Context, rem Remediation) error {
 		return fmt.Errorf("SBOM coordinates: %w", err)
 	}
 
-	// 6. Build the flat zip bundle (JAR, POM, optional sources/javadoc).
+	// 6. Build the flat zip bundle from every binary, source, and extra file.
+	var bundleFiles []bundleFile
+	for _, f := range fs.FilesWithRole(roleBinary, roleSource, roleExtra) {
+		bundleFiles = append(bundleFiles, bundleFile{Name: f.Filename, Data: f.Data})
+	}
 	zipData, err := buildBundleZip(bundleFiles)
 	if err != nil {
 		return fmt.Errorf("build bundle: %w", err)
@@ -152,7 +124,7 @@ func (h *sonatypeHandler) Process(ctx context.Context, rem Remediation) error {
 		return fmt.Errorf("upload SBOM signature: %w", err)
 	}
 	logPartnerPipeline(partner, rem, "uploading VEX to partner S3", pipelineLogStr("vex_name", vexName))
-	if err := h.s3.UploadRootFile(ctx, vexDir+"/"+vexName, vexDoc.Data, "application/json"); err != nil {
+	if err := h.s3.UploadRootFile(ctx, vexDir+"/"+vexName, fs.VEX.Data, "application/json"); err != nil {
 		return fmt.Errorf("upload VEX %s: %w", vexName, err)
 	}
 	logPartnerPipeline(partner, rem, "uploading SBOM to partner S3")
@@ -173,13 +145,11 @@ func (h *sonatypeHandler) Status() map[string]interface{} {
 	cfg := config.Get().SonatypeBridge
 	// Never include S3 credentials in this response.
 	return map[string]interface{}{
-		"enabled":          cfg.Enabled,
-		"s3_url":           cfg.S3.URL,
-		"s3_bucket":        cfg.S3.Name,
-		"s3_region":        cfg.S3.Region,
-		"registry_url":     cfg.RegistryURL,
-		"registry_osv_url": cfg.RegistryOSVURL,
-		"registry_vex_url": cfg.RegistryVEXURL,
+		"enabled":    cfg.Enabled,
+		"s3_url":     cfg.S3.URL,
+		"s3_bucket":  cfg.S3.Name,
+		"s3_region":  cfg.S3.Region,
+		"ecosystems": h.Ecosystems().status(),
 	}
 }
 
@@ -189,10 +159,14 @@ type sonatypeHealthResponse struct {
 	Registry serviceHealth `json:"registry"`
 }
 
-// Health probes the partner S3 bucket and the Lightwell registry.
+// Health probes the partner S3 bucket and the Lightwell registry of each entry.
 func (h *sonatypeHandler) Health(ctx context.Context) (bool, interface{}) {
 	s3Err := h.s3.Ping(ctx)
-	registryErr := h.registry.Ping(ctx)
+	registries := make(map[string]RegistryClient, len(h.routes))
+	for eventType, r := range h.routes {
+		registries[eventType] = r.registry
+	}
+	registryErr := pingRegistries(ctx, registries)
 
 	healthy := s3Err == nil && registryErr == nil
 	return healthy, sonatypeHealthResponse{
@@ -204,11 +178,11 @@ func (h *sonatypeHandler) Health(ctx context.Context) (bool, interface{}) {
 
 // sonatypeVEXName returns the delivered VEX filename: "{cveID}-{utc}.bom.json"
 // for a single-CVE document, "{utc}.bom.json" for a multi-CVE one.
-func sonatypeVEXName(doc VEXDocument) (string, error) {
-	if doc.CVEID == "" {
-		return bundledVEXObjectName(doc.Timestamp)
+func sonatypeVEXName(cveID, timestamp string) (string, error) {
+	if cveID == "" {
+		return bundledVEXObjectName(timestamp)
 	}
-	return vexObjectName(doc.CVEID, doc.Timestamp)
+	return vexObjectName(cveID, timestamp)
 }
 
 // vexObjectName builds the delivered single-CVE VEX filename

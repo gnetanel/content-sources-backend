@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/content-services/content-sources-backend/pkg/external_repos/vulnerability_parser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -100,7 +101,7 @@ func TestRegistryClient_FetchOSVRecords(t *testing.T) {
 		maxRetries: 0,
 	}
 
-	records, err := client.FetchOSVRecords(context.Background(), "org.springframework", "spring-core", "5.3.18")
+	records, err := client.FetchOSVRecords(context.Background(), mavenRef("org.springframework", "spring-core"), "5.3.18")
 	require.NoError(t, err)
 	assert.Len(t, records, 6)
 
@@ -212,7 +213,7 @@ func TestFetchOSVRecords_MatchesPackageAndBaseVersion(t *testing.T) {
 		maxRetries: 0,
 	}
 
-	records, err := client.FetchOSVRecords(context.Background(), "org.springframework", "spring-core", "5.3.1")
+	records, err := client.FetchOSVRecords(context.Background(), mavenRef("org.springframework", "spring-core"), "5.3.1")
 	require.NoError(t, err)
 	require.Len(t, records, 1, "only the root RHLW record for this package and base version should match")
 	assert.Equal(t, "CVE-2099-99999", records[0].CVEID)
@@ -253,7 +254,7 @@ func TestFetchOSVRecords_AllFilesFail(t *testing.T) {
 		maxRetries: 0,
 	}
 
-	_, err := client.FetchOSVRecords(context.Background(), "org.springframework", "spring-core", "5.3.18")
+	_, err := client.FetchOSVRecords(context.Background(), mavenRef("org.springframework", "spring-core"), "5.3.18")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to fetch")
 	assert.Contains(t, err.Error(), "5.3.18")
@@ -396,7 +397,7 @@ func manifestLines(names ...string) string {
 
 func mustSonatypeVEXName(t *testing.T, doc VEXDocument) string {
 	t.Helper()
-	name, err := sonatypeVEXName(doc)
+	name, err := sonatypeVEXName(doc.CVEID, doc.Timestamp)
 	require.NoError(t, err)
 	return name
 }
@@ -429,7 +430,7 @@ func fetchVEXForTestAt(t *testing.T, sbomTime time.Time, manifest string, files 
 	}))
 	t.Cleanup(server.Close)
 	client := &httpRegistryClient{httpClient: server.Client(), vexURL: server.URL, maxRetries: 0}
-	got, err := client.FetchVEX(context.Background(), cveIDs, vexTestGroup, vexTestName, vexTestVersion, vexTestSerial, sbomTime)
+	got, err := client.FetchVEX(context.Background(), cveIDs, mavenRef(vexTestGroup, vexTestName), vexTestVersion, vexTestSerial, sbomTime)
 	return got, requestURIs, err
 }
 
@@ -676,7 +677,7 @@ func TestFetchVEX_EmptySerialDoesNotReadManifest(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &httpRegistryClient{httpClient: server.Client(), vexURL: server.URL, maxRetries: 0}
-	_, err := client.FetchVEX(context.Background(), []string{"CVE-2025-1"}, vexTestGroup, vexTestName, vexTestVersion, "", time.Time{})
+	_, err := client.FetchVEX(context.Background(), []string{"CVE-2025-1"}, mavenRef(vexTestGroup, vexTestName), vexTestVersion, "", time.Time{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "serialNumber")
 	assert.Equal(t, 0, hits)
@@ -698,7 +699,7 @@ func TestFetchVEX_BadPurlTriesNextFile(t *testing.T) {
 
 func TestFetchVEX_NoCVEs(t *testing.T) {
 	client := &httpRegistryClient{httpClient: http.DefaultClient, vexURL: "http://unused.invalid"}
-	_, err := client.FetchVEX(context.Background(), nil, vexTestGroup, vexTestName, vexTestVersion, vexTestSerial, time.Time{})
+	_, err := client.FetchVEX(context.Background(), nil, mavenRef(vexTestGroup, vexTestName), vexTestVersion, vexTestSerial, time.Time{})
 	require.Error(t, err)
 }
 
@@ -835,4 +836,40 @@ func TestFetchVEX_NoSBOMTimeSkipsBundledWindow(t *testing.T) {
 func TestDedupeStrings(t *testing.T) {
 	assert.Equal(t, []string{"a", "b"}, dedupeStrings([]string{"a", "b", "a"}))
 	assert.Empty(t, dedupeStrings(nil))
+}
+
+func TestPurlMatch_VersionlessPypi(t *testing.T) {
+	pkg := packageRef{PurlType: "pypi", Name: "cryptography"}
+	assert.True(t, packageMatches(vulnerability_parser.OSVPackage{Purl: "pkg:pypi/cryptography"}, pkg))
+	assert.True(t, packageMatches(vulnerability_parser.OSVPackage{Purl: "pkg:pypi/Cryptography@43.0.3"}, pkg))
+	assert.True(t, packageMatches(vulnerability_parser.OSVPackage{Name: "Cryptography"}, pkg))
+	assert.False(t, packageMatches(vulnerability_parser.OSVPackage{Purl: "pkg:pypi/requests"}, pkg))
+}
+
+func TestPurlMatch_RejectsOtherType(t *testing.T) {
+	pkg := packageRef{PurlType: "pypi", Name: "spring-core"}
+	assert.False(t, packageMatches(vulnerability_parser.OSVPackage{Purl: "pkg:maven/org.springframework/spring-core"}, pkg))
+	assert.False(t, purlMatches("pkg:maven/org.springframework/spring-core@1.0", pkg, "1.0"))
+}
+
+func TestPurlMatch_Maven(t *testing.T) {
+	pkg := mavenRef("org.springframework", "spring-core")
+	for _, purl := range []string{
+		"pkg:maven/org.springframework/spring-core",
+		"pkg:maven/org.springframework/spring-core@5.3.18",
+		"pkg:maven/org.springframework/spring-core?type=jar",
+	} {
+		assert.True(t, packageMatches(vulnerability_parser.OSVPackage{Purl: purl}, pkg), purl)
+	}
+	assert.False(t, packageMatches(vulnerability_parser.OSVPackage{Purl: "pkg:maven/org.other/spring-core"}, pkg))
+	assert.False(t, packageMatches(vulnerability_parser.OSVPackage{Purl: "not a purl"}, pkg))
+	assert.True(t, packageMatches(vulnerability_parser.OSVPackage{Name: "org.springframework:spring-core"}, pkg))
+	assert.True(t, packageMatches(vulnerability_parser.OSVPackage{Name: "spring-core"}, pkg))
+}
+
+func TestPurlMatch_VersionRequiredForVEX(t *testing.T) {
+	pkg := packageRef{PurlType: "pypi", Name: "cryptography"}
+	assert.True(t, purlMatches("pkg:pypi/cryptography@43.0.3%2Brhlw.1", pkg, "43.0.3+rhlw.1"))
+	assert.False(t, purlMatches("pkg:pypi/cryptography@43.0.3", pkg, "43.0.3+rhlw.1"))
+	assert.False(t, purlMatches("pkg:pypi/cryptography", pkg, "43.0.3+rhlw.1"))
 }

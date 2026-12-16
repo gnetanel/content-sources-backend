@@ -76,9 +76,9 @@ func TestGAVDedup(t *testing.T) {
 	handler := newTestBridgeHandler(&fakePartner{name: "test"}, nil)
 
 	rem := Remediation{
-		GroupID:    "org.test",
-		ArtifactID: "test",
-		Version:    "1.0.rhlw-00001",
+		Namespace: "org.test",
+		Name:      "test",
+		Version:   "1.0.rhlw-00001",
 	}
 
 	gav := gavKey(rem)
@@ -101,15 +101,15 @@ func TestFilterAndParse_CloudEventEventTypeAccepted(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, shouldCommit)
 	require.Len(t, remediations, 1)
-	assert.Equal(t, "org.test", remediations[0].GroupID)
-	assert.Equal(t, "test", remediations[0].ArtifactID)
+	assert.Equal(t, "org.test", remediations[0].Namespace)
+	assert.Equal(t, "test", remediations[0].Name)
 	assert.Equal(t, "1.0.rhlw-00001", remediations[0].Version)
 	assert.Equal(t, "1.0", remediations[0].BaseVersion)
 	assert.Contains(t, remediations[0].CVEsFixed, "CVE-2024-00001")
 }
 
 func TestFilterAndParse_CloudEventEventTypeRejected(t *testing.T) {
-	// A CloudEvents message for a non-remediated ecosystem must be rejected
+	// A CloudEvents message whose event type has no entry must be rejected
 	// (and committed so the consumer moves on).
 	handler := newTestBridgeHandler(&fakePartner{name: "test"}, nil)
 
@@ -118,7 +118,103 @@ func TestFilterAndParse_CloudEventEventTypeRejected(t *testing.T) {
 	_, shouldCommit, err := handler.filterAndParse(payload)
 	assert.Error(t, err)
 	assert.True(t, shouldCommit)
-	assert.Contains(t, err.Error(), "java-remediated")
+	assert.Contains(t, err.Error(), "java-predisclosure")
+}
+
+func TestFilterAndParse_EmptyEventTypeSelectsJava(t *testing.T) {
+	handler := newTestBridgeHandler(&fakePartner{name: "test"}, nil)
+
+	payload := []byte(`{"specversion":"1.0","type":"com.redhat.console.lightwelll.lightwell-advisory-created","data":[{"metadata":{},"payload":{"package_name":"org.test:test","releases":[{"release_names":[{"name":"1.0.rhlw-00001"}],"related_cve":[{"cve":"CVE-2024-00001"}]}]}}]}`)
+
+	remediations, shouldCommit, err := handler.filterAndParse(payload)
+	require.NoError(t, err)
+	assert.False(t, shouldCommit)
+	require.Len(t, remediations, 1)
+	assert.Equal(t, defaultEventType, remediations[0].EventType)
+}
+
+func TestFilterAndParse_EmptyEventTypeWithoutJavaSkips(t *testing.T) {
+	fp := &fakePartner{name: "test", ecosystems: testEcosystems(testPythonEntry("https://r", true))}
+	handler := newTestBridgeHandler(fp, nil)
+
+	payload := []byte(`{"specversion":"1.0","type":"x","data":[{"metadata":{},"payload":{"package_name":"org.test:test","releases":[{"release_names":[{"name":"1.0"}],"related_cve":[{"cve":"CVE-2024-00001"}]}]}}]}`)
+
+	_, shouldCommit, err := handler.filterAndParse(payload)
+	require.Error(t, err)
+	assert.True(t, shouldCommit)
+}
+
+const pythonPayload = `{"specversion":"1.0","type":"com.redhat.console.lightwelll.lightwell-advisory-created","eventtype":"python-remediated","data":[{"metadata":{},"payload":{"package_name":"cryptography","releases":[{"release_names":[{"name":"43.0.3+rhlw.1"}],"related_cve":[{"cve":"CVE-2024-12797","severity":"important"}]}]}}]}`
+
+func TestDispatch_UnknownEventType(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	fp := &fakePartner{name: "test"}
+	handler := newTestBridgeHandler(fp, reg)
+
+	session := &mockConsumerGroupSession{ctx: context.Background()}
+	require.NoError(t, handler.ConsumeClaim(session, claimWith(pythonPayload)))
+
+	assert.Len(t, session.marked, 1, "an unknown event type commits the offset")
+	assert.Empty(t, fp.calls, "an unknown event type is not delivered")
+}
+
+func TestDispatch_DisabledEcosystem(t *testing.T) {
+	fp := &fakePartner{name: "test", ecosystems: testEcosystems(testJavaEntry(""), testPythonEntry("https://r", false))}
+	handler := newTestBridgeHandler(fp, nil)
+
+	session := &mockConsumerGroupSession{ctx: context.Background()}
+	require.NoError(t, handler.ConsumeClaim(session, claimWith(pythonPayload)))
+
+	assert.Len(t, session.marked, 1, "a disabled entry commits the offset")
+	assert.Empty(t, fp.calls, "a disabled entry is not delivered")
+}
+
+func TestDispatch_PerPartner(t *testing.T) {
+	// python-remediated is enabled for Sonatype only: Sonatype processes it,
+	// JFrog skips it. Each partner commits its own offset.
+	metrics := newBridgeMetrics(prometheus.NewRegistry())
+	jfrog := &fakePartner{name: jfrogPartnerName, ecosystems: testEcosystems(testJavaEntry(""), testPythonEntry("https://r", false))}
+	sonatype := &fakePartner{name: sonatypePartnerName, ecosystems: testEcosystems(testJavaEntry(""), testPythonEntry("https://r", true))}
+
+	jfrogSession := &mockConsumerGroupSession{ctx: context.Background()}
+	sonatypeSession := &mockConsumerGroupSession{ctx: context.Background()}
+	require.NoError(t, NewBridgeHandler(jfrog, metrics).ConsumeClaim(jfrogSession, claimWith(pythonPayload)))
+	require.NoError(t, NewBridgeHandler(sonatype, metrics).ConsumeClaim(sonatypeSession, claimWith(pythonPayload)))
+
+	assert.Empty(t, jfrog.calls)
+	require.Len(t, sonatype.calls, 1)
+	assert.Equal(t, Remediation{
+		EventType:   "python-remediated",
+		Name:        "cryptography",
+		Version:     "43.0.3+rhlw.1",
+		BaseVersion: "43.0.3",
+		CVEsFixed:   []string{"CVE-2024-12797"},
+	}, sonatype.calls[0])
+	assert.Len(t, jfrogSession.marked, 1)
+	assert.Len(t, sonatypeSession.marked, 1)
+}
+
+func TestDispatch_JavaRemediated(t *testing.T) {
+	fp := &fakePartner{name: "test", ecosystems: testEcosystems(testJavaEntry(""), testPythonEntry("https://r", true))}
+	handler := newTestBridgeHandler(fp, nil)
+
+	session := &mockConsumerGroupSession{ctx: context.Background()}
+	require.NoError(t, handler.ConsumeClaim(session, claimWith(springPayload)))
+
+	require.Len(t, fp.calls, 1)
+	assert.Equal(t, defaultEventType, fp.calls[0].EventType)
+	assert.Equal(t, "org.springframework", fp.calls[0].Namespace)
+	assert.Equal(t, "spring-core", fp.calls[0].Name)
+}
+
+func TestDedupKey_IncludesEventType(t *testing.T) {
+	java := Remediation{Namespace: "g", Name: "n", Version: "1"}
+	assert.Equal(t, "java-remediated:g:n:1", dedupKey(java))
+	assert.Equal(t, "g:n:1", gavKey(java))
+
+	py := Remediation{EventType: "python-remediated", Name: "cryptography", Version: "43.0.3+rhlw.1"}
+	assert.Equal(t, "python-remediated::cryptography:43.0.3+rhlw.1", dedupKey(py))
+	assert.Equal(t, "cryptography:43.0.3+rhlw.1", gavKey(py))
 }
 
 func TestConsumeClaim_SuccessCommitsAndSkipsProcessedGAV(t *testing.T) {

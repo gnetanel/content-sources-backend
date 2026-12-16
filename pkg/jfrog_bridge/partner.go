@@ -17,6 +17,8 @@ type PartnerHandler interface {
 	Status() map[string]interface{}
 	// Health probes the partner's dependencies. The body is returned as JSON.
 	Health(ctx context.Context) (healthy bool, body interface{})
+	// Ecosystems returns the partner's ecosystem entries keyed by event type.
+	Ecosystems() ecosystemSet
 }
 
 // partner describes a partner known to the bridge. Each partner consumes the

@@ -11,9 +11,9 @@ import (
 
 func TestValidateNotificationCVEs_AllValid(t *testing.T) {
 	rem := Remediation{
-		GroupID:    "org.glassfish.jaxb",
-		ArtifactID: "jaxb-core",
-		Version:    "4.0.4.rhlw003",
+		Namespace: "org.glassfish.jaxb",
+		Name:      "jaxb-core",
+		Version:   "4.0.4.rhlw003",
 		CVEsFixed: []string{
 			"CVE-2026-1111",
 			"CVE-2026-2222",
@@ -25,10 +25,10 @@ func TestValidateNotificationCVEs_AllValid(t *testing.T) {
 
 func TestValidateNotificationCVEs_Empty(t *testing.T) {
 	rem := Remediation{
-		GroupID:    "org.test",
-		ArtifactID: "test",
-		Version:    "1.0.rhlw-00001",
-		CVEsFixed:  []string{},
+		Namespace: "org.test",
+		Name:      "test",
+		Version:   "1.0.rhlw-00001",
+		CVEsFixed: []string{},
 	}
 	err := ValidateNotificationCVEs(rem)
 	require.Error(t, err)
@@ -37,10 +37,10 @@ func TestValidateNotificationCVEs_Empty(t *testing.T) {
 
 func TestValidateNotificationCVEs_Nil(t *testing.T) {
 	rem := Remediation{
-		GroupID:    "org.test",
-		ArtifactID: "test",
-		Version:    "1.0.rhlw-00001",
-		CVEsFixed:  nil,
+		Namespace: "org.test",
+		Name:      "test",
+		Version:   "1.0.rhlw-00001",
+		CVEsFixed: nil,
 	}
 	err := ValidateNotificationCVEs(rem)
 	require.Error(t, err)
@@ -49,10 +49,10 @@ func TestValidateNotificationCVEs_Nil(t *testing.T) {
 
 func TestValidateNotificationCVEs_MixedList(t *testing.T) {
 	rem := Remediation{
-		GroupID:    "org.test",
-		ArtifactID: "test",
-		Version:    "1.0.rhlw-00001",
-		CVEsFixed:  []string{"CVE-2026-1111", "LTWL-0001"},
+		Namespace: "org.test",
+		Name:      "test",
+		Version:   "1.0.rhlw-00001",
+		CVEsFixed: []string{"CVE-2026-1111", "LTWL-0001"},
 	}
 	err := ValidateNotificationCVEs(rem)
 	require.Error(t, err)
@@ -62,10 +62,10 @@ func TestValidateNotificationCVEs_MixedList(t *testing.T) {
 
 func TestValidateNotificationCVEs_InternalOnly(t *testing.T) {
 	rem := Remediation{
-		GroupID:    "org.test",
-		ArtifactID: "test",
-		Version:    "1.0.rhlw-00001",
-		CVEsFixed:  []string{"LTWL-0001", "RHSA-2023:1234"},
+		Namespace: "org.test",
+		Name:      "test",
+		Version:   "1.0.rhlw-00001",
+		CVEsFixed: []string{"LTWL-0001", "RHSA-2023:1234"},
 	}
 	err := ValidateNotificationCVEs(rem)
 	require.Error(t, err)
@@ -90,10 +90,10 @@ func TestValidateNotificationCVEs_RejectsInvalidFormats(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rem := Remediation{
-				GroupID:    "org.test",
-				ArtifactID: "test",
-				Version:    "1.0.rhlw-00001",
-				CVEsFixed:  []string{tt.id},
+				Namespace: "org.test",
+				Name:      "test",
+				Version:   "1.0.rhlw-00001",
+				CVEsFixed: []string{tt.id},
 			}
 			err := ValidateNotificationCVEs(rem)
 			assert.Error(t, err)
@@ -113,10 +113,10 @@ func TestValidateNotificationCVEs_AcceptsValidFormats(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rem := Remediation{
-				GroupID:    "org.test",
-				ArtifactID: "test",
-				Version:    "1.0.rhlw-00001",
-				CVEsFixed:  []string{tt.id},
+				Namespace: "org.test",
+				Name:      "test",
+				Version:   "1.0.rhlw-00001",
+				CVEsFixed: []string{tt.id},
 			}
 			assert.NoError(t, ValidateNotificationCVEs(rem))
 		})
@@ -164,7 +164,7 @@ func TestValidateOSVRecords_InternalID(t *testing.T) {
 func TestFullCloudEventMessage_EmbargoCheck(t *testing.T) {
 	msg := []byte(`{"specversion":"1.0","id":"82cb1ea3-f4b2-41e5-80e6-b5154971d060","source":"urn:redhat:source:console:app:lightwell","type":"com.redhat.console.lightwelll.lightwell-advisory-created","datacontenttype":"application/json","time":"2026-08-26T18:47:26.61073395Z","data":[{"metadata":{},"payload":{"package_link":"https://console.redhat.com/lightwell/packages/org.glassfish.jaxb:jaxb-core","package_name":"org.glassfish.jaxb:jaxb-core","releases":[{"related_cve":[{"cve":"CVE-2026-1111","severity":"important","url":"https://console.redhat.com/api/lightwell/cves/CVE-2026-1111.json"},{"cve":"CVE-2026-2222","severity":"important","url":"https://console.redhat.com/api/lightwell/cves/CVE-2026-2222.json"},{"cve":"CVE-2026-9999","severity":"critical","url":"https://console.redhat.com/api/lightwell/cves/CVE-2026-9999.json"}],"release_names":[{"name":"4.0.4.rhlw003"},{"name":"4.0.4.rhlw004"}]}]}},{"metadata":{},"payload":{"package_link":"https://console.redhat.com/lightwell/packages/org.glassfish.jaxb:jaxb-jxc","package_name":"org.glassfish.jaxb:jaxb-jxc","releases":[{"related_cve":[{"cve":"CVE-2026-2222","severity":"important","url":"https://console.redhat.com/api/lightwell/cves/CVE-2026-2222.json"}],"release_names":[{"name":"4.0.4.rhlw003"}]}]}}]}`)
 
-	rems, err := ParseRemediations(msg)
+	rems, err := ParseRemediations(msg, defaultEventType, nameFormGroupArtifact)
 	require.NoError(t, err)
 	require.Len(t, rems, 3)
 
@@ -177,7 +177,7 @@ func TestFullCloudEventMessage_EmbargoCheck(t *testing.T) {
 func TestFullCloudEventMessage_EmbargoCheckWithEmbargo(t *testing.T) {
 	msg := []byte(`{"specversion":"1.0","id":"test-embargo","source":"urn:redhat:source:console:app:lightwell","type":"com.redhat.console.lightwelll.lightwell-advisory-created","datacontenttype":"application/json","time":"2026-08-26T18:47:26Z","data":[{"metadata":{},"payload":{"package_name":"org.glassfish.jaxb:jaxb-core","releases":[{"related_cve":[{"cve":"CVE-2026-1111","severity":"important"},{"cve":"LTWL-0001","severity":"critical"}],"release_names":[{"name":"4.0.4.rhlw005"}]}]}}]}`)
 
-	rems, err := ParseRemediations(msg)
+	rems, err := ParseRemediations(msg, defaultEventType, nameFormGroupArtifact)
 	require.NoError(t, err)
 	require.Len(t, rems, 1)
 
@@ -188,10 +188,10 @@ func TestFullCloudEventMessage_EmbargoCheckWithEmbargo(t *testing.T) {
 
 func TestNotificationCVEs_ReturnsEmbargoError(t *testing.T) {
 	rem := Remediation{
-		GroupID:    "org.test",
-		ArtifactID: "test",
-		Version:    "1.0.rhlw-00001",
-		CVEsFixed:  []string{"LTWL-0001"},
+		Namespace: "org.test",
+		Name:      "test",
+		Version:   "1.0.rhlw-00001",
+		CVEsFixed: []string{"LTWL-0001"},
 	}
 	err := ValidateNotificationCVEs(rem)
 	require.Error(t, err)
@@ -202,10 +202,10 @@ func TestNotificationCVEs_ReturnsEmbargoError(t *testing.T) {
 
 func TestNotificationCVEs_NoCVEs_ReturnsEmbargoError(t *testing.T) {
 	rem := Remediation{
-		GroupID:    "org.test",
-		ArtifactID: "test",
-		Version:    "1.0.rhlw-00001",
-		CVEsFixed:  nil,
+		Namespace: "org.test",
+		Name:      "test",
+		Version:   "1.0.rhlw-00001",
+		CVEsFixed: nil,
 	}
 	err := ValidateNotificationCVEs(rem)
 	require.Error(t, err)

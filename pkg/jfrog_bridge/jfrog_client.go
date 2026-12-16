@@ -29,13 +29,13 @@ type httpJFrogClient struct {
 	maxRetries  int
 }
 
-func newJFrogClient(cfg jfrogConfig) JFrogClient {
+func newJFrogClient(cfg jfrogConfig, catalogRepo string) JFrogClient {
 	return &httpJFrogClient{
 		httpClient: &http.Client{
 			Timeout: time.Duration(cfg.RequestTimeout) * time.Second,
 		},
 		catalogURL:  strings.TrimSuffix(cfg.CatalogURL, "/"),
-		catalogRepo: cfg.CatalogRepo,
+		catalogRepo: catalogRepo,
 		token:       cfg.CatalogToken,
 		maxRetries:  cfg.MaxRetries,
 	}

@@ -92,7 +92,7 @@ func selectBOMComponent(components []bomComponent, rem Remediation) (bomComponen
 	var match bomComponent
 	matches := 0
 	for _, c := range components {
-		if c.Name == rem.ArtifactID && c.Version == rem.Version && (c.Group == "" || c.Group == rem.GroupID) {
+		if c.Name == rem.Name && c.Version == rem.Version && (c.Group == "" || c.Group == rem.Namespace) {
 			match = c
 			matches++
 		}
@@ -117,14 +117,14 @@ func validatePathSegment(label, seg string) error {
 // validateCoordinates ensures the SBOM describes the artifact named in the
 // Kafka notification, so a bundle is never uploaded under the wrong path.
 func validateCoordinates(coords bomCoordinates, rem Remediation) error {
-	if coords.Name != rem.ArtifactID {
-		return fmt.Errorf("SBOM name %q does not match notification artifact %q", coords.Name, rem.ArtifactID)
+	if coords.Name != rem.Name {
+		return fmt.Errorf("SBOM name %q does not match notification artifact %q", coords.Name, rem.Name)
 	}
 	if coords.Version != rem.Version {
 		return fmt.Errorf("SBOM version %q does not match notification version %q", coords.Version, rem.Version)
 	}
-	if coords.Namespace != "" && coords.Namespace != rem.GroupID {
-		return fmt.Errorf("SBOM group %q does not match notification group %q", coords.Namespace, rem.GroupID)
+	if coords.Namespace != "" && coords.Namespace != rem.Namespace {
+		return fmt.Errorf("SBOM group %q does not match notification group %q", coords.Namespace, rem.Namespace)
 	}
 	return nil
 }

@@ -73,7 +73,7 @@ func TestLocalPublish_SonatypeSpringCore(t *testing.T) {
 
 	uploader, err := newS3Uploader(cfg)
 	require.NoError(t, err)
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	rem := springRemediation()
 	ctx := context.Background()
@@ -107,12 +107,12 @@ func TestLocalPublish_SonatypeSpringCore(t *testing.T) {
 //	SONATYPE_LIVE_TEST_CLEANUP=true go test -tags integration ./pkg/jfrog_bridge/ -run TestLivePublish_SonatypeSpringCore -v
 func TestLivePublish_SonatypeSpringCore(t *testing.T) {
 	cfg := sonatypeLiveConfig(t)
-	requireLightwellCredentials(t, cfg)
+	entry := requireLightwellCredentials(t)
 
-	registry := newRegistryClient(cfg.registryConfig)
+	registry := newRegistryClient(entry.registryConfig)
 	uploader, err := newS3Uploader(cfg)
 	require.NoError(t, err)
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	rem := springRemediation()
 	ctx := context.Background()
@@ -141,11 +141,11 @@ func TestLivePublish_SonatypeSpringCore(t *testing.T) {
 //	go test -tags integration ./pkg/jfrog_bridge/ -run TestLiveHealth_Sonatype -v
 func TestLiveHealth_Sonatype(t *testing.T) {
 	cfg := sonatypeLiveConfig(t)
-	requireLightwellCredentials(t, cfg)
+	entry := requireLightwellCredentials(t)
 
 	uploader, err := newS3Uploader(cfg)
 	require.NoError(t, err)
-	handler := newSonatypeHandler(newRegistryClient(cfg.registryConfig), uploader)
+	handler := newTestSonatypeHandler(newRegistryClient(entry.registryConfig), uploader)
 
 	healthy, body := handler.Health(context.Background())
 	resp, ok := body.(sonatypeHealthResponse)
@@ -168,14 +168,23 @@ func sonatypeLiveConfig(t *testing.T) sonatypeConfig {
 	return cfg
 }
 
-func requireLightwellCredentials(t *testing.T, cfg sonatypeConfig) {
+// requireLightwellCredentials returns the java-remediated Sonatype entry and
+// skips the test when the registry credentials or URL are not set.
+func requireLightwellCredentials(t *testing.T) ecosystemEntry {
 	t.Helper()
-	if cfg.RegistryUsername == "" || cfg.RegistryPassword == "" {
+	ecosystems, err := loadSonatypeEcosystems()
+	require.NoError(t, err)
+	entry, err := ecosystems.lookup(defaultEventType, false)
+	if err != nil {
+		t.Skipf("%v; skipping", err)
+	}
+	if entry.RegistryUsername == "" || entry.RegistryPassword == "" {
 		t.Skip("clients.lightwell credentials not set; skipping")
 	}
-	if cfg.RegistryURL == "" {
-		t.Skip("sonatype_bridge.registry_url not set; skipping")
+	if entry.RegistryURL == "" {
+		t.Skip("ecosystem.java.remediated.registry_url not set; skipping")
 	}
+	return entry
 }
 
 // sonatypeKeys holds the bucket keys a Sonatype delivery writes.
@@ -191,13 +200,13 @@ type sonatypeKeys struct {
 func sonatypeExpectedKeys(t *testing.T, ctx context.Context, registry RegistryClient, rem Remediation) sonatypeKeys {
 	t.Helper()
 
-	sbomData, _, err := registry.FetchSBOM(ctx, rem.GroupID, rem.ArtifactID, rem.Version)
+	sbomData, _, err := registry.FetchSBOM(ctx, rem.Namespace, rem.Name, rem.Version)
 	require.NoError(t, err)
 	serial, err := sbomSerialNumber(sbomData)
 	require.NoError(t, err)
-	vexDoc, err := registry.FetchVEX(ctx, rem.CVEsFixed, rem.GroupID, rem.ArtifactID, rem.Version, serial, sbomTimestamp(sbomData))
+	vexDoc, err := registry.FetchVEX(ctx, rem.CVEsFixed, rem.ref(purlTypeMaven), rem.Version, serial, sbomTimestamp(sbomData))
 	require.NoError(t, err)
-	vexName, err := sonatypeVEXName(vexDoc)
+	vexName, err := sonatypeVEXName(vexDoc.CVEID, vexDoc.Timestamp)
 	require.NoError(t, err)
 	coords, err := parseBOMCoordinates(sbomData, rem)
 	require.NoError(t, err)

@@ -271,24 +271,74 @@ mocks:
       user_read: ["read-user"]
       user_no_permissions: ["no-perms-user"]
 
+# Lightwell registry locations, shared by every content bridge partner.
+#   ecosystem.<ecosystem>.<access>  ->  CloudEvents eventtype "<ecosystem>-<access>"
+# registry_vex_url empty: the VEX file comes from PACKAGE_INDEX.json.
+# Every key below has a default in code (the values shown). Stage and prod
+# override single keys with environment variables: the key path with '.'
+# replaced by '_', uppercased, e.g. ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_URL.
+ecosystem:
+  java:
+    remediated:
+      registry_url: "https://packages.redhat.com/lightwell/java/remediated"
+      registry_osv_url: "https://packages.redhat.com/lightwell/osv/java/remediated"
+      registry_vex_url: "https://packages.redhat.com/lightwell/vex/java/remediated"
+  python:
+    remediated:
+      registry_url: "https://packages.redhat.com/lightwell/python/remediated"
+      registry_osv_url: "https://packages.redhat.com/lightwell/osv/python/remediated"
+      registry_vex_url: ""
+
+# Content bridge partners. Each partner has its own ecosystems map. The entry
+#   ecosystems.<ecosystem>.access.<access>
+# handles eventtype "<ecosystem>-<access>" for that partner and takes its
+# registry URLs from ecosystem.<ecosystem>.<access> above. A missing entry or
+# enabled: false skips the message for that partner and commits its offset.
+# An empty eventtype selects java-remediated.
+#
+# Per-ecosystem fields (both partners):
+#   discovery:        maven | package_index
+#   purl_type:        any non-empty purl type (maven, pypi, npm, golang, cargo, ...)
+#   name_form:        group_artifact | bare | npm
+#   signature_suffix: sibling for binary, sbom, and vex is {filename}{suffix}
+# discovery maven requires name_form group_artifact.
+# discovery package_index requires a non-empty signature_suffix.
 jfrog_bridge:
   enabled: false
   catalog_url: "https://jfscatalogpartners.jfrog.io"
-  catalog_repo: "redhat-partner-maven-lightwell"
   # catalog_token: set via JFROG_BRIDGE_CATALOG_TOKEN env var
   catalog_token:
-  registry_url: "https://packages.redhat.com/lightwell/java/remediated"
-  registry_osv_url: "https://packages.redhat.com/lightwell/osv/java/remediated"
-  registry_vex_url: "https://packages.redhat.com/lightwell/vex/java/remediated"
   consumer_group_id: "content-sources-jfrog-bridge"
   max_retries: 3
   request_timeout: 60
+  ecosystems:
+    # JFrog-only fields:
+    #   layout (per ecosystem): maven   must match the repository type of catalog_repo
+    #   catalog_repo (per access): JFrog repository name
+    # layout maven requires purl_type maven and discovery maven.
+    java:
+      discovery: maven
+      purl_type: maven
+      name_form: group_artifact
+      signature_suffix: ".asc"
+      layout: maven
+      access:
+        remediated:
+          enabled: true
+          catalog_repo: "redhat-partner-maven-lightwell"
+    python:
+      discovery: package_index
+      purl_type: pypi
+      name_form: bare
+      signature_suffix: ".asc"
+      layout: pypi                   # not available yet; keep disabled
+      access:
+        remediated:
+          enabled: false
+          catalog_repo: "redhat-partner-pypi-lightwell"
 
 sonatype_bridge:
   enabled: false
-  registry_url: "https://packages.redhat.com/lightwell/java/remediated"
-  registry_osv_url: "https://packages.redhat.com/lightwell/osv/java/remediated"
-  registry_vex_url: "https://packages.redhat.com/lightwell/vex/java/remediated"
   # Must differ from jfrog_bridge.consumer_group_id so both bridges receive every message
   consumer_group_id: "content-sources-sonatype-bridge"
   max_retries: 3
@@ -308,6 +358,25 @@ sonatype_bridge:
     secret_key:
   # true for MinIO, false for AWS
   use_path_style: false
+  ecosystems:
+    # No layout and no catalog_repo: delivery is fixed by the Sonatype spec.
+    # Notify Sonatype before enabling a new ecosystem.
+    java:
+      discovery: maven
+      purl_type: maven
+      name_form: group_artifact
+      signature_suffix: ".asc"
+      access:
+        remediated:
+          enabled: true
+    python:
+      discovery: package_index
+      purl_type: pypi
+      name_form: bare
+      signature_suffix: ".asc"
+      access:
+        remediated:
+          enabled: false
 
 copr_ingest:
   enabled: false

@@ -29,7 +29,7 @@ func (e *ChecksumMismatchError) Error() string { return e.msg }
 // ["CVE-2026-1111", "LTWL-0001"] is rejected because the non-CVE entry
 // may reference an embargoed vulnerability that must not reach JFrog.
 func ValidateNotificationCVEs(rem Remediation) error {
-	gav := fmt.Sprintf("%s:%s:%s", rem.GroupID, rem.ArtifactID, rem.Version)
+	gav := gavKey(rem)
 
 	if len(rem.CVEsFixed) == 0 {
 		return &EmbargoError{msg: fmt.Sprintf(

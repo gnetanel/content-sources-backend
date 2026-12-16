@@ -52,12 +52,14 @@ type RegistryClient interface {
 	// "javadoc"). It returns (nil, nil) when the registry reports 404.
 	FetchClassifier(ctx context.Context, groupID, artifactID, version, classifier string) ([]byte, error)
 	FetchSBOM(ctx context.Context, groupID, artifactID, version string) (bom, asc []byte, err error)
-	FetchOSVRecords(ctx context.Context, groupID, artifactID, baseVersion string) ([]OSVRecord, error)
+	FetchOSVRecords(ctx context.Context, pkg packageRef, baseVersion string) ([]OSVRecord, error)
 	// FetchVEX fetches the newest VEX document whose BOM-Link points at the
 	// SBOM identified by serialNumber. sbomTime is the SBOM's
 	// metadata.timestamp (zero if unknown); bundled VEX files built within a
 	// day of it are also tried.
-	FetchVEX(ctx context.Context, cveIDs []string, groupID, artifactID, version, serialNumber string, sbomTime time.Time) (VEXDocument, error)
+	FetchVEX(ctx context.Context, cveIDs []string, pkg packageRef, version, serialNumber string, sbomTime time.Time) (VEXDocument, error)
+	// FetchURL fetches one registry object by its full URL.
+	FetchURL(ctx context.Context, rawURL string) ([]byte, error)
 	Ping(ctx context.Context) error
 }
 
@@ -145,7 +147,11 @@ func (c *httpRegistryClient) FetchSBOM(ctx context.Context, groupID, artifactID,
 	return bom, asc, nil
 }
 
-func (c *httpRegistryClient) FetchOSVRecords(ctx context.Context, groupID, artifactID, baseVersion string) ([]OSVRecord, error) {
+func (c *httpRegistryClient) FetchURL(ctx context.Context, rawURL string) ([]byte, error) {
+	return c.getWithRetry(ctx, rawURL)
+}
+
+func (c *httpRegistryClient) FetchOSVRecords(ctx context.Context, pkg packageRef, baseVersion string) ([]OSVRecord, error) {
 	manifestURL := c.osvURL + "/PULP_MANIFEST"
 	manifestData, err := c.getWithRetry(ctx, manifestURL)
 	if err != nil {
@@ -167,7 +173,7 @@ func (c *httpRegistryClient) FetchOSVRecords(ctx context.Context, groupID, artif
 			bridgeLog().Warn().Err(err).Str("file", entry.Filename).Msg("skipping OSV file")
 			continue
 		}
-		recs, matched, err := parseOSVRecordsForPackage(data, groupID, artifactID, baseVersion)
+		recs, matched, err := parseOSVRecordsForPackage(data, pkg, baseVersion)
 		if err != nil {
 			failed++
 			bridgeLog().Warn().Err(err).Str("file", entry.Filename).Msg("skipping malformed OSV")
@@ -189,7 +195,7 @@ func isRootRHLWFilename(filename string) bool {
 	return !strings.Contains(name, "/") && strings.HasPrefix(name, "RHLW-") && strings.HasSuffix(name, ".json")
 }
 
-func (c *httpRegistryClient) FetchVEX(ctx context.Context, cveIDs []string, groupID, artifactID, version, serialNumber string, sbomTime time.Time) (VEXDocument, error) {
+func (c *httpRegistryClient) FetchVEX(ctx context.Context, cveIDs []string, pkg packageRef, version, serialNumber string, sbomTime time.Time) (VEXDocument, error) {
 	// A repeated CVE must not make a single-CVE remediation look multi-CVE,
 	// which would select the bundled VEX instead of the per-CVE one.
 	cveIDs = dedupeStrings(cveIDs)
@@ -209,10 +215,7 @@ func (c *httpRegistryClient) FetchVEX(ctx context.Context, cveIDs []string, grou
 		return VEXDocument{}, fmt.Errorf("fetch VEX: no VEX file for %s", strings.Join(cveIDs, ", "))
 	}
 	for _, cand := range candidates {
-		// PathEscape leaves '+' alone. Encode it so the request target cannot
-		// be read as a space by a query-style decoder.
-		segment := strings.ReplaceAll(url.PathEscape(cand.Filename), "+", "%2B")
-		vexURL, err := url.JoinPath(c.vexURL, segment)
+		vexURL, err := url.JoinPath(c.vexURL, escapePathSegment(cand.Filename))
 		if err != nil {
 			return VEXDocument{}, fmt.Errorf("fetch VEX %s: %w", cand.Filename, err)
 		}
@@ -220,7 +223,7 @@ func (c *httpRegistryClient) FetchVEX(ctx context.Context, cveIDs []string, grou
 		if err != nil {
 			return VEXDocument{}, fmt.Errorf("fetch VEX %s: %w", cand.Filename, err)
 		}
-		ok, err := vexDocumentAccepted(data, groupID, artifactID, version, uuid)
+		ok, err := vexDocumentAccepted(data, pkg, version, uuid)
 		if err != nil {
 			return VEXDocument{}, fmt.Errorf("fetch VEX %s: %w", cand.Filename, err)
 		}
@@ -318,12 +321,12 @@ type osvFile struct {
 	Aliases []string `json:"aliases"`
 }
 
-func parseOSVRecordsForPackage(data []byte, groupID, artifactID, baseVersion string) ([]OSVRecord, bool, error) {
+func parseOSVRecordsForPackage(data []byte, pkg packageRef, baseVersion string) ([]OSVRecord, bool, error) {
 	var adv osvFile
 	if err := json.Unmarshal(data, &adv); err != nil {
 		return nil, false, err
 	}
-	if !osvMatchesPackage(adv, groupID, artifactID, baseVersion) {
+	if !osvMatchesPackage(adv, pkg, baseVersion) {
 		return nil, false, nil
 	}
 	return recordsFromAdvisory(adv), true, nil
@@ -337,13 +340,13 @@ func parseOSVRecords(data []byte) ([]OSVRecord, error) {
 	return recordsFromAdvisory(adv), nil
 }
 
-func osvMatchesPackage(adv osvFile, groupID, artifactID, baseVersion string) bool {
+func osvMatchesPackage(adv osvFile, pkg packageRef, baseVersion string) bool {
 	backport := ""
 	if adv.DatabaseSpecific != nil && adv.DatabaseSpecific.Lightwell != nil {
 		backport = adv.DatabaseSpecific.Lightwell.BackportBaseVersion
 	}
 	for _, affected := range adv.Affected {
-		if !packageMatches(affected.Package, groupID, artifactID) {
+		if !packageMatches(affected.Package, pkg) {
 			continue
 		}
 		version := backport
@@ -357,12 +360,35 @@ func osvMatchesPackage(adv osvFile, groupID, artifactID, baseVersion string) boo
 	return false
 }
 
-func packageMatches(pkg vulnerability_parser.OSVPackage, groupID, artifactID string) bool {
-	if pkg.Purl != "" {
-		want := "pkg:maven/" + groupID + "/" + artifactID
-		return pkg.Purl == want || strings.HasPrefix(pkg.Purl, want+"@") || strings.HasPrefix(pkg.Purl, want+"?")
+// packageMatches reports whether an OSV affected package names pkg. A purl
+// must have pkg's type, namespace, and name; its version is not compared here
+// (osvMatchesPackage compares versions). Without a purl, the OSV package name
+// must equal the name or "namespace:name".
+func packageMatches(osvPkg vulnerability_parser.OSVPackage, pkg packageRef) bool {
+	if osvPkg.Purl != "" {
+		parsed, err := packageurl.FromString(osvPkg.Purl)
+		return err == nil && purlNames(parsed, pkg)
 	}
-	return pkg.Name == artifactID || pkg.Name == groupID+":"+artifactID
+	if namesEqual(pkg.PurlType, osvPkg.Name, pkg.Name) {
+		return true
+	}
+	return pkg.Namespace != "" && osvPkg.Name == pkg.Namespace+":"+pkg.Name
+}
+
+// purlNames reports whether a parsed purl has pkg's type, namespace, and name.
+func purlNames(p packageurl.PackageURL, pkg packageRef) bool {
+	return strings.EqualFold(p.Type, pkg.PurlType) &&
+		p.Namespace == pkg.Namespace &&
+		p.Name != "" && namesEqual(pkg.PurlType, p.Name, pkg.Name)
+}
+
+// purlMatches reports whether raw names pkg at exactly version.
+func purlMatches(raw string, pkg packageRef, version string) bool {
+	parsed, err := packageurl.FromString(raw)
+	if err != nil || parsed.Version == "" {
+		return false
+	}
+	return purlNames(parsed, pkg) && parsed.Version == version
 }
 
 func recordsFromAdvisory(adv osvFile) []OSVRecord {
@@ -614,7 +640,7 @@ func bundledVEXNear(entries []vulnerability_parser.ManifestEntry, sbomTime time.
 
 // vexDocumentAccepted reports whether the VEX body points at this SBOM.
 // A download or JSON error is not a rejection: the caller must stop.
-func vexDocumentAccepted(data []byte, groupID, artifactID, version, uuid string) (bool, error) {
+func vexDocumentAccepted(data []byte, pkg packageRef, version, uuid string) (bool, error) {
 	var doc struct {
 		Metadata *struct {
 			Component *struct {
@@ -649,19 +675,27 @@ func vexDocumentAccepted(data []byte, groupID, artifactID, version, uuid string)
 	if doc.Metadata == nil || doc.Metadata.Component == nil || doc.Metadata.Component.Purl == "" {
 		return true, nil
 	}
-	return mavenPurlMatches(doc.Metadata.Component.Purl, groupID, artifactID, version), nil
-}
-
-func mavenPurlMatches(raw, groupID, artifactID, version string) bool {
-	parsed, err := packageurl.FromString(raw)
-	if err != nil || parsed.Type != "maven" || parsed.Namespace == "" || parsed.Name == "" || parsed.Version == "" {
-		return false
-	}
-	return parsed.Namespace == groupID && parsed.Name == artifactID && parsed.Version == version
+	return purlMatches(doc.Metadata.Component.Purl, pkg, version), nil
 }
 
 func groupPath(groupID string) string {
 	return strings.ReplaceAll(groupID, ".", "/")
+}
+
+// escapePathSegment escapes one URL path segment. PathEscape leaves '+' alone;
+// encode it so the request target cannot be read as a space by a query-style
+// decoder.
+func escapePathSegment(s string) string {
+	return strings.ReplaceAll(url.PathEscape(s), "+", "%2B")
+}
+
+// escapePath escapes each '/'-separated segment of p and keeps the slashes.
+func escapePath(p string) string {
+	segments := strings.Split(p, "/")
+	for i, s := range segments {
+		segments[i] = escapePathSegment(s)
+	}
+	return strings.Join(segments, "/")
 }
 
 func dedupeStrings(values []string) []string {

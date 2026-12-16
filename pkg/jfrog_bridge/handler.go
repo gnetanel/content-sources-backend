@@ -12,10 +12,6 @@ import (
 	"github.com/IBM/sarama"
 )
 
-const (
-	allowedEventType = "java-remediated"
-)
-
 const maxProcessedGAVs = 10000
 
 // BridgeHandler implements sarama.ConsumerGroupHandler for one partner. It
@@ -60,7 +56,7 @@ func (h *BridgeHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim 
 		allSucceeded := true
 		for _, rem := range remediations {
 			gav := gavKey(rem)
-			if h.processed.Contains(gav) {
+			if h.processed.Contains(dedupKey(rem)) {
 				bridgeLog().Debug().Str("partner", partnerName).Str("gav", gav).Msg("skipping already-processed GAV")
 				continue
 			}
@@ -100,7 +96,7 @@ func (h *BridgeHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim 
 				continue
 			}
 
-			h.processed.Add(gav)
+			h.processed.Add(dedupKey(rem))
 			h.metrics.messagesProcessed.Inc()
 			bridgeLog().Info().Str("partner", partnerName).Str("gav", gav).Msg("pipeline completed")
 		}
@@ -114,19 +110,19 @@ func (h *BridgeHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim 
 
 func (h *BridgeHandler) filterAndParse(data []byte) ([]Remediation, bool, error) {
 	// The bridge consumes a dedicated topic (platform.lightwell.advisory-created)
-	// carrying CloudEvents messages. The ecosystem gate is the CloudEvents
-	// "eventtype" extension (java-remediated only until embargoes clear).
-	var env struct {
-		EventType string `json:"eventtype"`
-	}
-	if err := json.Unmarshal(data, &env); err != nil {
+	// carrying CloudEvents messages. The CloudEvents "eventtype" extension
+	// selects the partner's ecosystem entry. A missing or disabled entry
+	// skips the message for this partner.
+	eventType, err := ParseEventType(data)
+	if err != nil {
 		return nil, true, fmt.Errorf("invalid message: %w", err)
 	}
-	if env.EventType != "" && env.EventType != allowedEventType {
-		return nil, true, fmt.Errorf("event_type %q is not %q", env.EventType, allowedEventType)
+	entry, err := h.partner.Ecosystems().lookup(eventType, false)
+	if err != nil {
+		return nil, true, err
 	}
 
-	remediations, err := ParseRemediations(data)
+	remediations, err := ParseRemediations(data, entry.EventType, entry.NameForm)
 	if err != nil {
 		return nil, true, fmt.Errorf("parse: %w", err)
 	}
@@ -140,12 +136,24 @@ func (h *BridgeHandler) process(ctx context.Context, rem Remediation) error {
 		h.metrics.pipelineDuration.Observe(time.Since(start).Seconds())
 	}()
 
-	bridgeLog().Info().Str("partner", h.partner.Name()).Str("gav", gavKey(rem)).Msg("processing remediation")
+	bridgeLog().Info().Str("partner", h.partner.Name()).Str("event_type", normalizeEventType(rem.EventType)).
+		Str("gav", gavKey(rem)).Msg("processing remediation")
 	return h.partner.Process(ctx, rem)
 }
 
+// gavKey identifies a remediation in logs and API responses:
+// "{namespace}:{name}:{version}", or "{name}:{version}" without a namespace.
 func gavKey(rem Remediation) string {
-	return fmt.Sprintf("%s:%s:%s", rem.GroupID, rem.ArtifactID, rem.Version)
+	if rem.Namespace == "" {
+		return fmt.Sprintf("%s:%s", rem.Name, rem.Version)
+	}
+	return fmt.Sprintf("%s:%s:%s", rem.Namespace, rem.Name, rem.Version)
+}
+
+// dedupKey identifies a processed remediation:
+// "{eventtype}:{namespace}:{name}:{version}".
+func dedupKey(rem Remediation) string {
+	return fmt.Sprintf("%s:%s:%s:%s", normalizeEventType(rem.EventType), rem.Namespace, rem.Name, rem.Version)
 }
 
 func sbomSerialNumber(data []byte) (string, error) {

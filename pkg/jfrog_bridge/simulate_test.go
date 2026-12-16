@@ -44,8 +44,9 @@ func TestSimulateHandler_EnqueuesTaskPerGAV(t *testing.T) {
 			ok &&
 			p.Partner == "test" &&
 			assert.ObjectsAreEqual(Remediation{
-				GroupID:     "org.springframework",
-				ArtifactID:  "spring-core",
+				EventType:   "java-remediated",
+				Namespace:   "org.springframework",
+				Name:        "spring-core",
 				Version:     "5.3.18.rhlw-00003",
 				BaseVersion: "5.3.18",
 				CVEsFixed:   []string{"CVE-2025-41249"},
@@ -85,4 +86,41 @@ func TestSimulateHandler_EmbargoRejection(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "rejected")
 	assert.Empty(t, fp.calls)
+}
+
+func TestSimulate_EventType(t *testing.T) {
+	// A disabled entry can be simulated before it is enabled for Kafka.
+	taskID := uuid.New()
+	tc := client.NewMockTaskClient(t)
+	tc.On("Enqueue", mock.MatchedBy(func(task queue.Task) bool {
+		p, ok := task.Payload.(SimulatePayload)
+		return ok && p.Remediation.EventType == "python-remediated" &&
+			p.Remediation.Name == "cryptography" && p.Remediation.Namespace == ""
+	})).Return(taskID, nil).Once()
+
+	fp := &fakePartner{name: "test", ecosystems: testEcosystems(testJavaEntry(""), testPythonEntry("https://r", false))}
+	rec, err := simulateRequest(t, tc, newTestBridgeHandler(fp, nil), pythonPayload)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"gav":"cryptography:43.0.3+rhlw.1"`)
+}
+
+func TestSimulate_UnknownEventType(t *testing.T) {
+	// No Enqueue expectation: an unconfigured event type is not queued.
+	_, err := simulateRequest(t, client.NewMockTaskClient(t), newTestBridgeHandler(&fakePartner{name: "test"}, nil), pythonPayload)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "python-remediated")
+}
+
+func TestSimulate_EmptyEventTypeSelectsJava(t *testing.T) {
+	tc := client.NewMockTaskClient(t)
+	tc.On("Enqueue", mock.MatchedBy(func(task queue.Task) bool {
+		p, ok := task.Payload.(SimulatePayload)
+		return ok && p.Remediation.EventType == defaultEventType
+	})).Return(uuid.New(), nil).Once()
+
+	payload := strings.Replace(springPayload, `"eventtype":"java-remediated",`, "", 1)
+	rec, err := simulateRequest(t, tc, newTestBridgeHandler(&fakePartner{name: "test"}, nil), payload)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
 }

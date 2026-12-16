@@ -8,7 +8,7 @@ import (
 )
 
 func TestParseBOMCoordinates(t *testing.T) {
-	rem := Remediation{GroupID: "org.springframework", ArtifactID: "spring-core", Version: "5.3.18.rhlw-00010"}
+	rem := Remediation{Namespace: "org.springframework", Name: "spring-core", Version: "5.3.18.rhlw-00010"}
 	sbom := []byte(`{
 	  "bomFormat": "CycloneDX",
 	  "specVersion": "1.7",
@@ -34,7 +34,7 @@ func TestParseBOMCoordinates(t *testing.T) {
 }
 
 func TestParseBOMCoordinates_ComponentsMultipleMatchByGAV(t *testing.T) {
-	rem := Remediation{GroupID: "org.springframework", ArtifactID: "spring-core", Version: "5.3.18.rhlw-00010"}
+	rem := Remediation{Namespace: "org.springframework", Name: "spring-core", Version: "5.3.18.rhlw-00010"}
 	sbom := []byte(`{"components":[
 	  {"group":"org.springframework","name":"spring-core","version":"5.3.18.rhlw-00010","purl":"pkg:maven/org.springframework/spring-core@5.3.18.rhlw-00010"},
 	  {"group":"commons-io","name":"commons-io","version":"2.11.0","purl":"pkg:maven/commons-io/commons-io@2.11.0"}
@@ -45,7 +45,7 @@ func TestParseBOMCoordinates_ComponentsMultipleMatchByGAV(t *testing.T) {
 }
 
 func TestParseBOMCoordinates_GroupWinsOverPurlNamespace(t *testing.T) {
-	rem := Remediation{GroupID: "org.springframework", ArtifactID: "spring-core", Version: "1.0"}
+	rem := Remediation{Namespace: "org.springframework", Name: "spring-core", Version: "1.0"}
 	sbom := []byte(`{"components":[{"group":"org.springframework","name":"spring-core","version":"1.0","purl":"pkg:maven/org.other/spring-core@1.0"}]}`)
 	coords, err := parseBOMCoordinates(sbom, rem)
 	require.NoError(t, err)
@@ -53,7 +53,7 @@ func TestParseBOMCoordinates_GroupWinsOverPurlNamespace(t *testing.T) {
 }
 
 func TestParseBOMCoordinates_EmptyGroupOmitsNamespace(t *testing.T) {
-	rem := Remediation{ArtifactID: "flask", Version: "3.0.3"}
+	rem := Remediation{Name: "flask", Version: "3.0.3"}
 	sbom := []byte(`{"components":[{"name":"flask","version":"3.0.3","purl":"pkg:pypi/flask@3.0.3"}]}`)
 	coords, err := parseBOMCoordinates(sbom, rem)
 	require.NoError(t, err)
@@ -61,7 +61,7 @@ func TestParseBOMCoordinates_EmptyGroupOmitsNamespace(t *testing.T) {
 }
 
 func TestParseBOMCoordinates_Errors(t *testing.T) {
-	rem := Remediation{GroupID: "g", ArtifactID: "n", Version: "1"}
+	rem := Remediation{Namespace: "g", Name: "n", Version: "1"}
 	tests := map[string]struct {
 		sbom string
 		want string
@@ -87,7 +87,7 @@ func TestParseBOMCoordinates_Errors(t *testing.T) {
 }
 
 func TestValidateCoordinates(t *testing.T) {
-	rem := Remediation{GroupID: "org.springframework", ArtifactID: "spring-core", Version: "5.3.18.rhlw-00003"}
+	rem := Remediation{Namespace: "org.springframework", Name: "spring-core", Version: "5.3.18.rhlw-00003"}
 	ok := bomCoordinates{Ecosystem: "maven", Namespace: "org.springframework", Name: "spring-core", Version: "5.3.18.rhlw-00003"}
 	assert.NoError(t, validateCoordinates(ok, rem))
 

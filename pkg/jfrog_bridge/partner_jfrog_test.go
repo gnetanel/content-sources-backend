@@ -28,18 +28,10 @@ func TestLoadJFrogConfig(t *testing.T) {
 	config.LoadedConfig.JFrogBridge = config.JFrogBridge{
 		Enabled:         true,
 		CatalogURL:      "https://test.jfrog.io",
-		CatalogRepo:     "test-repo",
 		CatalogToken:    "test-token",
-		RegistryURL:     "https://test.registry/java",
-		RegistryOSVURL:  "https://test.registry/osv",
-		RegistryVEXURL:  "https://test.registry/vex",
 		ConsumerGroupID: "test-group",
 		MaxRetries:      5,
 		RequestTimeout:  30,
-	}
-	config.LoadedConfig.Clients.Lightwell = config.Lightwell{
-		Username: "user",
-		Password: "pass",
 	}
 	config.LoadedConfig.Loaded = true
 
@@ -47,22 +39,16 @@ func TestLoadJFrogConfig(t *testing.T) {
 
 	assert.True(t, cfg.Enabled)
 	assert.Equal(t, "https://test.jfrog.io", cfg.CatalogURL)
-	assert.Equal(t, "test-repo", cfg.CatalogRepo)
 	assert.Equal(t, "test-token", cfg.CatalogToken)
-	assert.Equal(t, "https://test.registry/java", cfg.RegistryURL)
-	assert.Equal(t, "https://test.registry/osv", cfg.RegistryOSVURL)
-	assert.Equal(t, "https://test.registry/vex", cfg.RegistryVEXURL)
 	assert.Equal(t, "test-group", cfg.ConsumerGroupID)
 	assert.Equal(t, 5, cfg.MaxRetries)
 	assert.Equal(t, 30, cfg.RequestTimeout)
-	assert.Equal(t, "user", cfg.RegistryUsername)
-	assert.Equal(t, "pass", cfg.RegistryPassword)
 }
 
 func TestJFrogHandler_UploadMatchesCurrentPath(t *testing.T) {
 	registry := newFakeRegistry()
 	jfrog := newFakeJFrogClient()
-	handler := newJFrogHandler(registry, jfrog, "https://registry.example/java")
+	handler := newTestJFrogHandler(registry, jfrog, "https://registry.example/java")
 
 	require.NoError(t, handler.Process(context.Background(), springRemediation()))
 
@@ -113,7 +99,7 @@ func TestJFrogHandler_UploadMatchesCurrentPath(t *testing.T) {
 
 func TestJFrogHandler_PassesNotificationCVEsUnchanged(t *testing.T) {
 	registry := newFakeRegistry()
-	handler := newJFrogHandler(registry, newFakeJFrogClient(), "")
+	handler := newTestJFrogHandler(registry, newFakeJFrogClient(), "")
 
 	rem := springRemediation()
 	rem.CVEsFixed = []string{"CVE-2025-41249", "CVE-2025-41249"}
@@ -125,7 +111,7 @@ func TestJFrogHandler_EmbargoedOSVNotUploaded(t *testing.T) {
 	registry := newFakeRegistry()
 	registry.osv = []OSVRecord{{CVEID: "LTWL-0001"}}
 	jfrog := newFakeJFrogClient()
-	handler := newJFrogHandler(registry, jfrog, "")
+	handler := newTestJFrogHandler(registry, jfrog, "")
 
 	err := handler.Process(context.Background(), springRemediation())
 	var embargoErr *EmbargoError
@@ -135,7 +121,7 @@ func TestJFrogHandler_EmbargoedOSVNotUploaded(t *testing.T) {
 
 func TestJFrogHandler_ChecksumMismatchNotUploaded(t *testing.T) {
 	jfrog := newFakeJFrogClient()
-	handler := newJFrogHandler(newFakeRegistry(), jfrog, "")
+	handler := newTestJFrogHandler(newFakeRegistry(), jfrog, "")
 
 	rem := springRemediation()
 	rem.Checksums = map[string]string{"spring-core-5.3.18.rhlw-00003.jar": "deadbeef"}
@@ -146,25 +132,29 @@ func TestJFrogHandler_ChecksumMismatchNotUploaded(t *testing.T) {
 }
 
 func TestJFrogHandler_Name(t *testing.T) {
-	assert.Equal(t, "jfrog", newJFrogHandler(nil, nil, "").Name())
+	assert.Equal(t, "jfrog", newTestJFrogHandler(nil, nil, "").Name())
 }
 
 func TestJFrogHandler_Status(t *testing.T) {
 	config.LoadedConfig.JFrogBridge = config.JFrogBridge{
-		Enabled:        true,
-		CatalogURL:     "https://test.jfrog.io",
-		CatalogRepo:    "test-repo",
-		CatalogToken:   "secret-token",
-		RegistryURL:    "https://test.registry",
-		RegistryOSVURL: "https://test.osv",
+		Enabled:      true,
+		CatalogURL:   "https://test.jfrog.io",
+		CatalogToken: "secret-token",
 	}
 	config.LoadedConfig.Loaded = true
 
-	status := newJFrogHandler(nil, nil, "").Status()
+	status := newTestJFrogHandler(nil, nil, "https://test.registry").Status()
 	assert.Equal(t, true, status["enabled"])
 	assert.Equal(t, "https://test.jfrog.io", status["catalog_url"])
-	assert.Equal(t, "test-repo", status["catalog_repo"])
 	assert.NotContains(t, status, "catalog_token")
+	ecosystems, ok := status["ecosystems"].(map[string]interface{})
+	require.True(t, ok)
+	java, ok := ecosystems["java-remediated"].(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "test-repo", java["catalog_repo"])
+	assert.Equal(t, "maven", java["layout"])
+	assert.Equal(t, "https://test.registry", java["registry_url"])
+	assert.Equal(t, true, java["enabled"])
 }
 
 func TestProcessRemediation_SpringCore(t *testing.T) {
@@ -353,7 +343,7 @@ func newJFrogPipelineHandlerVEX(registryServer, osvServer, vexServer, jfrogServe
 		token:       "test-token",
 		maxRetries:  0,
 	}
-	return newJFrogHandler(registry, jfrog, "")
+	return newTestJFrogHandler(registry, jfrog, "")
 }
 
 func TestConsumeClaim_ChecksumMismatchCommitsOffset(t *testing.T) {
@@ -384,7 +374,7 @@ func TestConsumeClaim_ChecksumMismatchCommitsOffset(t *testing.T) {
 	}
 
 	reg := prometheus.NewRegistry()
-	handler := newTestBridgeHandler(newJFrogHandler(registry, nil, ""), reg)
+	handler := newTestBridgeHandler(newTestJFrogHandler(registry, nil, ""), reg)
 
 	// Build a CloudEvents message with a wrong checksum.
 	payload := `{"specversion":"1.0","type":"com.redhat.console.lightwelll.lightwell-advisory-created","eventtype":"java-remediated","data":[{"metadata":{},"payload":{"package_name":"org.springframework:spring-core","releases":[{"release_names":[{"name":"5.3.18.rhlw-00003"}],"related_cve":[{"cve":"CVE-2025-41249","severity":"important"}],"artifact_checksums":{"spring-core-5.3.18.rhlw-00003.jar":"0000000000000000000000000000000000000000000000000000000000000000"}}]}}]}`
@@ -431,7 +421,7 @@ func newJFrogHealthHandler(jfrogStatus, registryStatus int) (*jfrogHandler, func
 		httpClient: registryServer.Client(),
 		osvURL:     registryServer.URL,
 	}
-	return newJFrogHandler(registry, jfrog, ""), func() {
+	return newTestJFrogHandler(registry, jfrog, ""), func() {
 		jfrogServer.Close()
 		registryServer.Close()
 	}

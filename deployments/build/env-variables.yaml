@@ -385,6 +385,20 @@ env:
     value: ${SONATYPE_BRIDGE_REGISTRY_OSV_URL}
   - name: SONATYPE_BRIDGE_REGISTRY_VEX_URL
     value: ${SONATYPE_BRIDGE_REGISTRY_VEX_URL}
+  - name: ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_URL
+    value: ${ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_URL}
+  - name: ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_OSV_URL
+    value: ${ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_OSV_URL}
+  - name: ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_VEX_URL
+    value: ${ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_VEX_URL}
+  - name: ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_URL
+    value: ${ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_URL}
+  - name: ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_OSV_URL
+    value: ${ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_OSV_URL}
+  - name: ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_VEX_URL
+    value: ${ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_VEX_URL}
+  - name: SONATYPE_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED
+    value: ${SONATYPE_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED}
   - name: SONATYPE_BRIDGE_S3_NAME
     valueFrom:
       secretKeyRef:
@@ -834,17 +848,32 @@ parameters:
     description: Whether the JFrog bridge Kafka consumer should be enabled
     value: 'false'
   - name: JFROG_BRIDGE_REGISTRY_URL
-    description: URL to the repo to pull packages from
+    description: Deprecated and unused; replaced by ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_URL. Remove once the new variables are deployed.
   - name: JFROG_BRIDGE_REGISTRY_OSV_URL
-    description: URL to the pulp file repo to pull osv files from
+    description: Deprecated and unused; replaced by ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_OSV_URL. Remove once the new variables are deployed.
   - name: JFROG_BRIDGE_REGISTRY_VEX_URL
-    description: URL to the pulp file repo to pull vex files from
+    description: Deprecated and unused; replaced by ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_VEX_URL. Remove once the new variables are deployed.
   - name: SONATYPE_BRIDGE_REGISTRY_URL
-    description: URL to the repo to pull packages from
+    description: Deprecated and unused; replaced by ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_URL. Remove once the new variables are deployed.
   - name: SONATYPE_BRIDGE_REGISTRY_OSV_URL
-    description: URL to the pulp file repo to pull osv files from
+    description: Deprecated and unused; replaced by ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_OSV_URL. Remove once the new variables are deployed.
   - name: SONATYPE_BRIDGE_REGISTRY_VEX_URL
-    description: URL to the pulp file repo to pull vex files from
+    description: Deprecated and unused; replaced by ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_VEX_URL. Remove once the new variables are deployed.
+  - name: ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_URL
+    description: Lightwell registry URL of java-remediated packages, shared by every content bridge partner. Empty uses the code default.
+  - name: ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_OSV_URL
+    description: Pulp file repo URL of java-remediated OSV files. Empty uses the code default.
+  - name: ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_VEX_URL
+    description: Pulp file repo URL of java-remediated VEX files. Empty uses the code default.
+  - name: ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_URL
+    description: Lightwell registry URL of python-remediated packages, shared by every content bridge partner. Empty uses the code default.
+  - name: ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_OSV_URL
+    description: Pulp file repo URL of python-remediated OSV files. Empty uses the code default.
+  - name: ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_VEX_URL
+    description: Pulp file repo URL of python-remediated VEX files. Empty (the default) takes the VEX file from PACKAGE_INDEX.json.
+  - name: SONATYPE_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED
+    description: Whether the Sonatype bridge delivers python-remediated packages
+    value: 'false'
   - name: SONATYPE_BRIDGE_ENABLED
     description: Whether the Sonatype bridge Kafka consumer (uploads to the partner S3 bucket) should be enabled
     value: 'false'

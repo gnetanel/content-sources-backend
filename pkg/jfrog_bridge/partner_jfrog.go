@@ -19,137 +19,145 @@ var jfrogPartner = partner{
 	adminFeature:    func() config.Feature { return config.Get().Features.AdminJfrogUpload },
 	newHandler: func() (PartnerHandler, error) {
 		cfg := loadJFrogConfig()
-		return newJFrogHandler(newRegistryClient(cfg.registryConfig), newJFrogClient(cfg), cfg.RegistryURL), nil
+		ecosystems, err := loadJFrogEcosystems()
+		if err != nil {
+			return nil, err
+		}
+		logEcosystems(jfrogPartnerName, ecosystems)
+		routes := make([]jfrogRoute, 0, len(ecosystems))
+		for _, entry := range ecosystems {
+			routes = append(routes, jfrogRoute{
+				entry:    entry,
+				registry: newRegistryClient(entry.registryConfig),
+				jfrog:    newJFrogClient(cfg, entry.CatalogRepo),
+			})
+		}
+		return newJFrogHandler(newJFrogClient(cfg, ""), routes), nil
 	},
 }
 
-// jfrogHandler delivers Maven artifacts to the JFrog Catalog Partners
-// Artifactory and sets the catalog properties on the JAR.
-type jfrogHandler struct {
-	registry    RegistryClient
-	jfrog       JFrogClient
-	registryURL string
+// jfrogRoute is everything the JFrog handler needs for one event type.
+type jfrogRoute struct {
+	entry    ecosystemEntry
+	registry RegistryClient
+	jfrog    JFrogClient
 }
 
-func newJFrogHandler(registry RegistryClient, jfrog JFrogClient, registryURL string) *jfrogHandler {
-	return &jfrogHandler{registry: registry, jfrog: jfrog, registryURL: registryURL}
+// jfrogHandler delivers artifacts to the JFrog Catalog Partners Artifactory
+// and sets the catalog properties on each binary.
+type jfrogHandler struct {
+	// catalog is used for health checks; uploads use the route's client.
+	catalog JFrogClient
+	routes  map[string]jfrogRoute
+}
+
+func newJFrogHandler(catalog JFrogClient, routes []jfrogRoute) *jfrogHandler {
+	h := &jfrogHandler{catalog: catalog, routes: map[string]jfrogRoute{}}
+	for _, r := range routes {
+		h.routes[r.entry.EventType] = r
+	}
+	return h
 }
 
 func (h *jfrogHandler) Name() string { return jfrogPartnerName }
 
+func (h *jfrogHandler) Ecosystems() ecosystemSet {
+	set := ecosystemSet{}
+	for eventType, r := range h.routes {
+		set[eventType] = r.entry
+	}
+	return set
+}
+
 // Process runs the full JFrog pipeline for a single remediation.
 func (h *jfrogHandler) Process(ctx context.Context, rem Remediation) error {
+	route, ok := h.routes[normalizeEventType(rem.EventType)]
+	if !ok {
+		return fmt.Errorf("event_type %q is not configured for %s", normalizeEventType(rem.EventType), h.Name())
+	}
+	fs, err := fetchFileSet(ctx, h.Name(), route.registry, route.entry, rem, fetchOptions{})
+	if err != nil {
+		return err
+	}
+	switch route.entry.Layout {
+	case layoutMaven:
+		return h.deliverMaven(ctx, route, rem, fs)
+	default:
+		return fmt.Errorf("unknown layout %q for %s", route.entry.Layout, route.entry.EventType)
+	}
+}
+
+// deliverMaven uploads a Maven file set to a JFrog Maven repository: the JAR,
+// POM, SBOM and its signature, VEX, and generated maven-metadata.xml. It sets
+// the catalog properties on the JAR.
+func (h *jfrogHandler) deliverMaven(ctx context.Context, route jfrogRoute, rem Remediation, fs *FileSet) error {
 	partner := h.Name()
-
-	// 1a. Fetch JAR from registry
-	logPartnerPipeline(partner, rem, "fetching JAR from registry")
-	jarData, jarSHA256, err := h.registry.FetchJAR(ctx, rem.GroupID, rem.ArtifactID, rem.Version)
-	if err != nil {
-		return fmt.Errorf("fetch JAR: %w", err)
+	binaries := fs.FilesWithRole(roleBinary)
+	if len(binaries) != 1 {
+		return fmt.Errorf("maven layout needs one binary, got %d", len(binaries))
 	}
-
-	// 1b. Verify JAR integrity against notification checksum
-	jarFilename := fmt.Sprintf("%s-%s.jar", rem.ArtifactID, rem.Version)
-	if err := verifyJARChecksum(jarFilename, jarSHA256, rem.Checksums); err != nil {
-		return fmt.Errorf("checksum verification: %w", err)
-	}
-
-	logPartnerPipeline(partner, rem, "fetching POM from registry")
-	pomData, err := h.registry.FetchPOM(ctx, rem.GroupID, rem.ArtifactID, rem.Version)
-	if err != nil {
-		return fmt.Errorf("fetch POM: %w", err)
-	}
-
-	// 2. Fetch OSV records
-	logPartnerPipeline(partner, rem, "fetching OSV records from registry", pipelineLogStr("base_version", rem.BaseVersion))
-	osvRecords, err := h.registry.FetchOSVRecords(ctx, rem.GroupID, rem.ArtifactID, rem.BaseVersion)
-	if err != nil {
-		return fmt.Errorf("fetch OSV records: %w", err)
-	}
-
-	// 2b. Validate OSV records contain only public CVEs
-	if err := ValidateOSVRecords(osvRecords); err != nil {
-		return fmt.Errorf("content embargo check: %w", err)
-	}
-
-	// 3. Fetch the enriched SBOM and its RADAS signature from Pulp Maven.
-	logPartnerPipeline(partner, rem, "fetching SBOM from registry")
-	sbomData, sbomASC, err := h.registry.FetchSBOM(ctx, rem.GroupID, rem.ArtifactID, rem.Version)
-	if err != nil {
-		return fmt.Errorf("fetch SBOM: %w", err)
-	}
-
-	// 4. Fetch the VEX whose BOM-Link matches this SBOM.
-	serial, err := sbomSerialNumber(sbomData)
-	if err != nil {
-		return fmt.Errorf("sbom serialNumber: %w", err)
-	}
-	logPartnerPipeline(partner, rem, "fetching VEX from registry", pipelineLogStr("sbom_serial", serial))
-	vexDoc, err := h.registry.FetchVEX(ctx, rem.CVEsFixed, rem.GroupID, rem.ArtifactID, rem.Version, serial, sbomTimestamp(sbomData))
-	if err != nil {
-		return fmt.Errorf("fetch VEX: %w", err)
+	jar := binaries[0]
+	pom, ok := fs.File(mavenPOMFilename(rem))
+	if !ok {
+		return fmt.Errorf("maven layout: %s missing from file set", mavenPOMFilename(rem))
 	}
 
 	// 5. Upload bundle to JFrog
-	gp := groupPath(rem.GroupID)
-	deployBase := fmt.Sprintf("%s/%s/%s", gp, rem.ArtifactID, rem.Version)
+	gp := groupPath(rem.Namespace)
+	deployBase := fmt.Sprintf("%s/%s/%s", gp, rem.Name, rem.Version)
 
-	jarPath := fmt.Sprintf("%s/%s-%s.jar", deployBase, rem.ArtifactID, rem.Version)
+	jarPath := fmt.Sprintf("%s/%s", deployBase, jar.Filename)
 	logPartnerPipeline(partner, rem, "uploading JAR to partner")
-	if err := h.jfrog.UploadFile(ctx, jarPath, jarData, "application/java-archive"); err != nil {
+	if err := route.jfrog.UploadFile(ctx, jarPath, jar.Data, "application/java-archive"); err != nil {
 		return fmt.Errorf("upload JAR: %w", err)
 	}
 
-	pomPath := fmt.Sprintf("%s/%s-%s.pom", deployBase, rem.ArtifactID, rem.Version)
+	pomPath := fmt.Sprintf("%s/%s", deployBase, pom.Filename)
 	logPartnerPipeline(partner, rem, "uploading POM to partner")
-	if err := h.jfrog.UploadFile(ctx, pomPath, pomData, "application/xml"); err != nil {
+	if err := route.jfrog.UploadFile(ctx, pomPath, pom.Data, "application/xml"); err != nil {
 		return fmt.Errorf("upload POM: %w", err)
 	}
 
-	sbomPath := fmt.Sprintf("%s/sbom/%s-%s.bom.json", deployBase, rem.ArtifactID, rem.Version)
+	sbomPath := fmt.Sprintf("%s/sbom/%s-%s.bom.json", deployBase, rem.Name, rem.Version)
 	logPartnerPipeline(partner, rem, "uploading SBOM to partner")
-	if err := h.jfrog.UploadFile(ctx, sbomPath, sbomData, "application/json"); err != nil {
+	if err := route.jfrog.UploadFile(ctx, sbomPath, fs.SBOM.Data, "application/json"); err != nil {
 		return fmt.Errorf("upload SBOM: %w", err)
 	}
 	logPartnerPipeline(partner, rem, "uploading SBOM signature to partner")
-	if err := h.jfrog.UploadFile(ctx, sbomPath+".asc", sbomASC, "application/pgp-signature"); err != nil {
+	if err := route.jfrog.UploadFile(ctx, sbomPath+".asc", fs.SBOM.Signature, "application/pgp-signature"); err != nil {
 		return fmt.Errorf("upload SBOM signature: %w", err)
 	}
 
-	vexPath := fmt.Sprintf("%s/vex/%s-%s.bom.json", deployBase, rem.ArtifactID, rem.Version)
+	vexPath := fmt.Sprintf("%s/vex/%s-%s.bom.json", deployBase, rem.Name, rem.Version)
 	logPartnerPipeline(partner, rem, "uploading VEX to partner")
-	if err := h.jfrog.UploadFile(ctx, vexPath, vexDoc.Data, "application/json"); err != nil {
+	if err := route.jfrog.UploadFile(ctx, vexPath, fs.VEX.Data, "application/json"); err != nil {
 		return fmt.Errorf("upload VEX: %w", err)
 	}
 
 	// 6. Upload maven-metadata.xml
-	metadataXML := generateMavenMetadata(rem.GroupID, rem.ArtifactID, rem.Version)
-	metadataPath := fmt.Sprintf("%s/%s/maven-metadata.xml", gp, rem.ArtifactID)
+	metadataXML := generateMavenMetadata(rem.Namespace, rem.Name, rem.Version)
+	metadataPath := fmt.Sprintf("%s/%s/maven-metadata.xml", gp, rem.Name)
 	logPartnerPipeline(partner, rem, "uploading maven-metadata to partner")
-	if err := h.jfrog.UploadFile(ctx, metadataPath, metadataXML, "application/xml"); err != nil {
+	if err := route.jfrog.UploadFile(ctx, metadataPath, metadataXML, "application/xml"); err != nil {
 		return fmt.Errorf("upload maven-metadata.xml: %w", err)
 	}
 
 	// 7. Set catalog properties on JAR
-	regURL := h.registryURL
-	if regURL == "" {
-		regURL = loadJFrogConfig().RegistryURL
-	}
 	props := map[string]string{
-		"catalog.name":                   fmt.Sprintf("%s:%s", rem.GroupID, rem.ArtifactID),
+		"catalog.name":                   fmt.Sprintf("%s:%s", rem.Namespace, rem.Name),
 		"catalog.version":                rem.Version,
 		"catalog.compatible_with":        rem.BaseVersion, // comma-separated if multiple base versions match in the future
-		"catalog.vendor_remote_repo_url": regURL,
+		"catalog.vendor_remote_repo_url": fs.RegistryURL,
 		"license":                        "Apache-2.0",
 	}
 	logPartnerPipeline(partner, rem, "setting catalog properties on JAR")
-	if err := h.jfrog.SetProperties(ctx, jarPath, props); err != nil {
+	if err := route.jfrog.SetProperties(ctx, jarPath, props); err != nil {
 		return fmt.Errorf("set properties: %w", err)
 	}
 
 	// 8. Verify
 	logPartnerPipeline(partner, rem, "verifying delivery")
-	if err := h.jfrog.VerifyDelivery(ctx, jarPath); err != nil {
+	if err := route.jfrog.VerifyDelivery(ctx, jarPath); err != nil {
 		return fmt.Errorf("verify delivery: %w", err)
 	}
 
@@ -159,12 +167,9 @@ func (h *jfrogHandler) Process(ctx context.Context, rem Remediation) error {
 func (h *jfrogHandler) Status() map[string]interface{} {
 	cfg := config.Get().JFrogBridge
 	return map[string]interface{}{
-		"enabled":          cfg.Enabled,
-		"catalog_url":      cfg.CatalogURL,
-		"catalog_repo":     cfg.CatalogRepo,
-		"registry_url":     cfg.RegistryURL,
-		"registry_osv_url": cfg.RegistryOSVURL,
-		"registry_vex_url": cfg.RegistryVEXURL,
+		"enabled":     cfg.Enabled,
+		"catalog_url": cfg.CatalogURL,
+		"ecosystems":  h.Ecosystems().status(),
 	}
 }
 
@@ -174,10 +179,10 @@ type jfrogHealthResponse struct {
 	Registry serviceHealth `json:"registry"`
 }
 
-// Health probes JFrog Artifactory and the Lightwell registry.
+// Health probes JFrog Artifactory and the Lightwell registry of each entry.
 func (h *jfrogHandler) Health(ctx context.Context) (bool, interface{}) {
-	jfrogErr := h.jfrog.Ping(ctx)
-	registryErr := h.registry.Ping(ctx)
+	jfrogErr := h.catalog.Ping(ctx)
+	registryErr := pingRegistries(ctx, h.registries())
 
 	healthy := jfrogErr == nil && registryErr == nil
 	return healthy, jfrogHealthResponse{
@@ -185,6 +190,14 @@ func (h *jfrogHandler) Health(ctx context.Context) (bool, interface{}) {
 		JFrog:    newServiceHealth(jfrogErr),
 		Registry: newServiceHealth(registryErr),
 	}
+}
+
+func (h *jfrogHandler) registries() map[string]RegistryClient {
+	out := make(map[string]RegistryClient, len(h.routes))
+	for eventType, r := range h.routes {
+		out[eventType] = r.registry
+	}
+	return out
 }
 
 type mavenMetadata struct {

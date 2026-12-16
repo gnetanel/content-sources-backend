@@ -1,6 +1,7 @@
 package jfrog_bridge
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,7 +24,7 @@ func TestParseRemediations_MultipleReleases(t *testing.T) {
 		}]
 	}`
 
-	rems, err := ParseRemediations([]byte(msg))
+	rems, err := ParseRemediations([]byte(msg), defaultEventType, nameFormGroupArtifact)
 	require.NoError(t, err)
 	require.Len(t, rems, 2)
 	assert.Equal(t, "5.3.18.rhlw-00003", rems[0].Version)
@@ -31,32 +32,32 @@ func TestParseRemediations_MultipleReleases(t *testing.T) {
 }
 
 func TestParseRemediations_InvalidJSON(t *testing.T) {
-	_, err := ParseRemediations([]byte(`{invalid`))
+	_, err := ParseRemediations([]byte(`{invalid`), defaultEventType, nameFormGroupArtifact)
 	assert.Error(t, err)
 }
 
 func TestParseRemediations_NotCloudEvent(t *testing.T) {
 	// A message without a specversion is not a CloudEvents envelope.
-	_, err := ParseRemediations([]byte(`{"package_name": "org.test:test", "releases": [{"name": "1.0"}]}`))
+	_, err := ParseRemediations([]byte(`{"package_name": "org.test:test", "releases": [{"name": "1.0"}]}`), defaultEventType, nameFormGroupArtifact)
 	assert.Error(t, err)
 }
 
 func TestParseRemediations_MissingPackageName(t *testing.T) {
 	// A CloudEvents payload whose package_name is missing yields no remediations.
 	msg := `{"specversion":"1.0","type":"com.redhat.console.lightwelll.lightwell-advisory-created","data":[{"metadata":{},"payload":{"releases":[{"release_names":[{"name":"1.0"}]}]}}]}`
-	_, err := ParseRemediations([]byte(msg))
+	_, err := ParseRemediations([]byte(msg), defaultEventType, nameFormGroupArtifact)
 	assert.Error(t, err)
 }
 
 func TestParseRemediations_CloudEvent(t *testing.T) {
 	msg := `{"specversion":"1.0","id":"82cb1ea3","source":"urn:redhat:source:console:app:lightwell","type":"com.redhat.console.lightwelll.lightwell-advisory-created","datacontenttype":"application/json","time":"2026-08-26T18:47:26Z","data":[{"metadata":{},"payload":{"package_name":"org.glassfish.jaxb:jaxb-core","releases":[{"related_cve":[{"cve":"CVE-2026-1111","severity":"important"},{"cve":"CVE-2026-2222","severity":"important"}],"release_names":[{"name":"4.0.4.rhlw.003"},{"name":"4.0.4.rhlw.004"}]}]}},{"metadata":{},"payload":{"package_name":"org.glassfish.jaxb:jaxb-jxc","releases":[{"related_cve":[{"cve":"CVE-2026-2222","severity":"important"}],"release_names":[{"name":"4.0.4.rhlw.003"}]}]}}]}`
 
-	rems, err := ParseRemediations([]byte(msg))
+	rems, err := ParseRemediations([]byte(msg), defaultEventType, nameFormGroupArtifact)
 	require.NoError(t, err)
 	require.Len(t, rems, 3)
 
-	assert.Equal(t, "org.glassfish.jaxb", rems[0].GroupID)
-	assert.Equal(t, "jaxb-core", rems[0].ArtifactID)
+	assert.Equal(t, "org.glassfish.jaxb", rems[0].Namespace)
+	assert.Equal(t, "jaxb-core", rems[0].Name)
 	assert.Equal(t, "4.0.4.rhlw.003", rems[0].Version)
 	assert.Equal(t, "4.0.4", rems[0].BaseVersion)
 	assert.Equal(t, []string{"CVE-2026-1111", "CVE-2026-2222"}, rems[0].CVEsFixed)
@@ -64,7 +65,7 @@ func TestParseRemediations_CloudEvent(t *testing.T) {
 	assert.Equal(t, "4.0.4.rhlw.004", rems[1].Version)
 	assert.Equal(t, "4.0.4", rems[1].BaseVersion)
 
-	assert.Equal(t, "jaxb-jxc", rems[2].ArtifactID)
+	assert.Equal(t, "jaxb-jxc", rems[2].Name)
 	assert.Equal(t, "4.0.4.rhlw.003", rems[2].Version)
 	assert.Equal(t, []string{"CVE-2026-2222"}, rems[2].CVEsFixed)
 }
@@ -88,7 +89,7 @@ func TestParseRemediations_WithChecksums(t *testing.T) {
 		}]
 	}`
 
-	rems, err := ParseRemediations([]byte(msg))
+	rems, err := ParseRemediations([]byte(msg), defaultEventType, nameFormGroupArtifact)
 	require.NoError(t, err)
 	require.Len(t, rems, 1)
 	require.NotNil(t, rems[0].Checksums)
@@ -113,7 +114,7 @@ func TestParseRemediations_WithoutChecksums(t *testing.T) {
 		}]
 	}`
 
-	rems, err := ParseRemediations([]byte(msg))
+	rems, err := ParseRemediations([]byte(msg), defaultEventType, nameFormGroupArtifact)
 	require.NoError(t, err)
 	require.Len(t, rems, 1)
 	assert.Nil(t, rems[0].Checksums, "Checksums should be nil when absent from JSON")
@@ -143,7 +144,7 @@ func TestParseRemediations_BaseVersion(t *testing.T) {
 					}
 				}]
 			}`
-			rems, err := ParseRemediations([]byte(msg))
+			rems, err := ParseRemediations([]byte(msg), defaultEventType, nameFormGroupArtifact)
 			require.NoError(t, err)
 			require.Len(t, rems, 1)
 			assert.Equal(t, tt.version, rems[0].Version)
@@ -167,7 +168,7 @@ func TestSplitPackageName(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			g, a, err := splitPackageName(tt.input)
+			g, a, err := splitPackageName(tt.input, nameFormGroupArtifact)
 			if tt.expectErr {
 				assert.Error(t, err)
 			} else {
@@ -177,4 +178,92 @@ func TestSplitPackageName(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNameForm_Bare(t *testing.T) {
+	for _, input := range []string{"cryptography", "github.com/org/module"} {
+		ns, name, err := splitPackageName(input, nameFormBare)
+		require.NoError(t, err, input)
+		assert.Empty(t, ns)
+		assert.Equal(t, input, name)
+	}
+	_, _, err := splitPackageName("", nameFormBare)
+	assert.Error(t, err)
+	_, _, err = splitPackageName("org.test:test", nameFormBare)
+	assert.Error(t, err)
+}
+
+func TestNameForm_NpmScope(t *testing.T) {
+	ns, name, err := splitPackageName("@types/node", nameFormNPM)
+	require.NoError(t, err)
+	assert.Equal(t, "@types", ns)
+	assert.Equal(t, "node", name)
+
+	ns, name, err = splitPackageName("lodash", nameFormNPM)
+	require.NoError(t, err)
+	assert.Empty(t, ns)
+	assert.Equal(t, "lodash", name)
+
+	for _, bad := range []string{"", "@types", "@/node", "@types/node/extra", "a/b"} {
+		_, _, err := splitPackageName(bad, nameFormNPM)
+		assert.Error(t, err, bad)
+	}
+}
+
+func TestNameForm_GroupRequired(t *testing.T) {
+	_, _, err := splitPackageName("cryptography", nameFormGroupArtifact)
+	assert.Error(t, err)
+	_, _, err = splitPackageName("x", "dotted")
+	assert.Error(t, err)
+}
+
+func TestParseRemediations_BareName(t *testing.T) {
+	msg := `{"specversion":"1.0","type":"x","eventtype":"python-remediated","data":[{"metadata":{},"payload":{"package_name":"cryptography","releases":[{"release_names":[{"name":"43.0.3+rhlw.1"}],"related_cve":[{"cve":"CVE-2024-12797"}],"artifact_checksums":{"a.whl":"abc"}}]}}]}`
+	rems, err := ParseRemediations([]byte(msg), "python-remediated", nameFormBare)
+	require.NoError(t, err)
+	require.Len(t, rems, 1)
+	assert.Equal(t, Remediation{
+		EventType:   "python-remediated",
+		Name:        "cryptography",
+		Version:     "43.0.3+rhlw.1",
+		BaseVersion: "43.0.3",
+		CVEsFixed:   []string{"CVE-2024-12797"},
+		Checksums:   map[string]string{"a.whl": "abc"},
+	}, rems[0])
+
+	_, err = ParseRemediations([]byte(msg), "java-remediated", nameFormGroupArtifact)
+	assert.Error(t, err, "a bare name does not parse as group_artifact")
+}
+
+func TestParseEventType(t *testing.T) {
+	et, err := ParseEventType([]byte(`{"eventtype":"python-remediated"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "python-remediated", et)
+	et, err = ParseEventType([]byte(`{}`))
+	require.NoError(t, err)
+	assert.Empty(t, et)
+	_, err = ParseEventType([]byte(`{`))
+	assert.Error(t, err)
+}
+
+func TestNameCompare_Pypi(t *testing.T) {
+	assert.True(t, namesEqual("pypi", "PyAthena", "pyathena"))
+	for _, a := range []string{"py_athena", "py.athena", "Py--Athena", "PY-_.athena"} {
+		assert.True(t, namesEqual("pypi", a, "py-athena"), a)
+	}
+	assert.False(t, namesEqual("pypi", "py_athena", "pyathena"))
+	assert.False(t, namesEqual("maven", "PyAthena", "pyathena"))
+	assert.False(t, namesEqual("pypi", "pyathena", "pyathena2"))
+}
+
+func TestRemediation_UnmarshalLegacyKeys(t *testing.T) {
+	var rem Remediation
+	require.NoError(t, json.Unmarshal([]byte(`{"GroupID":"org.test","ArtifactID":"test","Version":"1.0"}`), &rem))
+	assert.Equal(t, Remediation{Namespace: "org.test", Name: "test", Version: "1.0"}, rem)
+
+	data, err := json.Marshal(Remediation{EventType: "python-remediated", Name: "cryptography", Version: "1"})
+	require.NoError(t, err)
+	var roundTrip Remediation
+	require.NoError(t, json.Unmarshal(data, &roundTrip))
+	assert.Equal(t, Remediation{EventType: "python-remediated", Name: "cryptography", Version: "1"}, roundTrip)
 }

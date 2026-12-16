@@ -15,8 +15,9 @@ import (
 // simulate queues the partner's full remediation pipeline for a posted
 // CloudEvents body, without consuming from Kafka. The body must be the same
 // CloudEvents envelope the bridge receives on platform.lightwell.advisory-created
-// (see ParseRemediations). Unlike the Kafka path it does not apply the
-// eventtype gate, so any ecosystem can be exercised.
+// (see ParseRemediations). The "eventtype" selects the partner's ecosystem
+// entry (empty means java-remediated). Unlike the Kafka path, a disabled
+// entry is accepted, so an ecosystem can be exercised before it is enabled.
 //
 // The body is parsed and embargo-checked synchronously. Each GAV that passes
 // is queued as a config.BridgeSimulateTask for the partner, because the
@@ -53,13 +54,21 @@ func (h *adminHandler) simulate(c echo.Context) error {
 		return ce.NewErrorResponse(http.StatusBadRequest, "Error reading body", err.Error())
 	}
 
-	remediations, err := ParseRemediations(body)
+	eventType, err := ParseEventType(body)
 	if err != nil {
 		return ce.NewErrorResponse(http.StatusBadRequest, "Error parsing remediations", err.Error())
 	}
-
 	bh := bridgeFromContext(c)
 	partnerName := bh.partner.Name()
+	entry, err := bh.partner.Ecosystems().lookup(eventType, true)
+	if err != nil {
+		return ce.NewErrorResponse(http.StatusBadRequest, "Unsupported event type", err.Error())
+	}
+
+	remediations, err := ParseRemediations(body, entry.EventType, entry.NameForm)
+	if err != nil {
+		return ce.NewErrorResponse(http.StatusBadRequest, "Error parsing remediations", err.Error())
+	}
 	id := identity.GetIdentity(c.Request().Context())
 	requestID := c.Response().Header().Get(config.HeaderRequestId)
 

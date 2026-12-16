@@ -47,34 +47,60 @@ type Configuration struct {
 	JFrogBridge                    JFrogBridge        `mapstructure:"jfrog_bridge"`
 	SonatypeBridge                 SonatypeBridge     `mapstructure:"sonatype_bridge"`
 	CoprIngest                     CoprIngest         `mapstructure:"copr_ingest"`
+	// Ecosystem locates each ecosystem and access level in the Lightwell
+	// registry: ecosystem.<ecosystem>.<access>. Shared by every bridge partner.
+	Ecosystem map[string]map[string]EcosystemRegistry `mapstructure:"ecosystem"`
+}
+
+// EcosystemRegistry holds the Lightwell registry URLs for one ecosystem and
+// access level. An empty RegistryVEXURL means the VEX document comes from the
+// package index.
+type EcosystemRegistry struct {
+	RegistryURL    string `mapstructure:"registry_url"`
+	RegistryOSVURL string `mapstructure:"registry_osv_url"`
+	RegistryVEXURL string `mapstructure:"registry_vex_url"`
+}
+
+// BridgeEcosystem configures how a bridge partner handles one ecosystem.
+// Layout and BridgeAccess.CatalogRepo are used by the JFrog bridge only.
+type BridgeEcosystem struct {
+	Discovery         string                  `mapstructure:"discovery"`
+	PurlType          string                  `mapstructure:"purl_type"`
+	NameForm          string                  `mapstructure:"name_form"`
+	SignatureSuffix   string                  `mapstructure:"signature_suffix"`
+	IndexPathTemplate string                  `mapstructure:"index_path_template"`
+	Layout            string                  `mapstructure:"layout"`
+	Access            map[string]BridgeAccess `mapstructure:"access"`
+}
+
+// BridgeAccess configures one access level (remediated, predisclosure, ...)
+// of an ecosystem for a bridge partner.
+type BridgeAccess struct {
+	Enabled     bool   `mapstructure:"enabled"`
+	CatalogRepo string `mapstructure:"catalog_repo"`
 }
 
 type JFrogBridge struct {
-	Enabled         bool   `mapstructure:"enabled"`
-	CatalogURL      string `mapstructure:"catalog_url"`
-	CatalogRepo     string `mapstructure:"catalog_repo"`
-	CatalogToken    string `mapstructure:"catalog_token"`
-	RegistryURL     string `mapstructure:"registry_url"`
-	RegistryOSVURL  string `mapstructure:"registry_osv_url"`
-	RegistryVEXURL  string `mapstructure:"registry_vex_url"`
-	ConsumerGroupID string `mapstructure:"consumer_group_id"`
-	MaxRetries      int    `mapstructure:"max_retries"`
-	RequestTimeout  int    `mapstructure:"request_timeout"`
+	Enabled         bool                       `mapstructure:"enabled"`
+	CatalogURL      string                     `mapstructure:"catalog_url"`
+	CatalogToken    string                     `mapstructure:"catalog_token"`
+	ConsumerGroupID string                     `mapstructure:"consumer_group_id"`
+	MaxRetries      int                        `mapstructure:"max_retries"`
+	RequestTimeout  int                        `mapstructure:"request_timeout"`
+	Ecosystems      map[string]BridgeEcosystem `mapstructure:"ecosystems"`
 }
 
 // SonatypeBridge configures the bridge that uploads remediated artifacts to a
 // partner-owned S3 bucket. The S3 settings are unrelated to any other object
 // store configured for this service.
 type SonatypeBridge struct {
-	Enabled         bool        `mapstructure:"enabled"`
-	S3              ObjectStore `mapstructure:"s3"`
-	UsePathStyle    bool        `mapstructure:"use_path_style"`
-	RegistryURL     string      `mapstructure:"registry_url"`
-	RegistryOSVURL  string      `mapstructure:"registry_osv_url"`
-	RegistryVEXURL  string      `mapstructure:"registry_vex_url"`
-	ConsumerGroupID string      `mapstructure:"consumer_group_id"`
-	MaxRetries      int         `mapstructure:"max_retries"`
-	RequestTimeout  int         `mapstructure:"request_timeout"`
+	Enabled         bool                       `mapstructure:"enabled"`
+	S3              ObjectStore                `mapstructure:"s3"`
+	UsePathStyle    bool                       `mapstructure:"use_path_style"`
+	ConsumerGroupID string                     `mapstructure:"consumer_group_id"`
+	MaxRetries      int                        `mapstructure:"max_retries"`
+	RequestTimeout  int                        `mapstructure:"request_timeout"`
+	Ecosystems      map[string]BridgeEcosystem `mapstructure:"ecosystems"`
 }
 
 type CoprIngest struct {
@@ -682,11 +708,7 @@ func setDefaults(v *viper.Viper) {
 
 	v.SetDefault("jfrog_bridge.enabled", false)
 	v.SetDefault("jfrog_bridge.catalog_url", "https://jfscatalogpartners.jfrog.io")
-	v.SetDefault("jfrog_bridge.catalog_repo", "redhat-partner-maven-lightwell")
 	v.SetDefault("jfrog_bridge.catalog_token", "")
-	v.SetDefault("jfrog_bridge.registry_url", "https://packages.redhat.com/lightwell/java/remediated")
-	v.SetDefault("jfrog_bridge.registry_osv_url", "https://packages.redhat.com/lightwell/osv/java/remediated")
-	v.SetDefault("jfrog_bridge.registry_vex_url", "https://packages.redhat.com/lightwell/vex/java/remediated")
 	v.SetDefault("jfrog_bridge.consumer_group_id", "content-sources-jfrog-bridge")
 	v.SetDefault("jfrog_bridge.max_retries", 3)
 	v.SetDefault("jfrog_bridge.request_timeout", 60)
@@ -698,12 +720,10 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("sonatype_bridge.s3.access_key", "")
 	v.SetDefault("sonatype_bridge.s3.secret_key", "")
 	v.SetDefault("sonatype_bridge.use_path_style", false)
-	v.SetDefault("sonatype_bridge.registry_url", "https://packages.redhat.com/lightwell/java/remediated")
-	v.SetDefault("sonatype_bridge.registry_osv_url", "https://packages.redhat.com/lightwell/osv/java/remediated")
-	v.SetDefault("sonatype_bridge.registry_vex_url", "https://packages.redhat.com/lightwell/vex/java/remediated")
 	v.SetDefault("sonatype_bridge.consumer_group_id", "content-sources-sonatype-bridge")
 	v.SetDefault("sonatype_bridge.max_retries", 3)
 	v.SetDefault("sonatype_bridge.request_timeout", 60)
+	addBridgeEcosystemDefaults(v)
 	v.SetDefault("copr_ingest.enabled", false)
 	v.SetDefault("copr_ingest.topic", "copr.build.events")
 	v.SetDefault("copr_ingest.consumer_group_id", "content-sources-copr")
@@ -711,6 +731,40 @@ func setDefaults(v *viper.Viper) {
 
 	addEventConfigDefaults(v)
 	addStorageDefaults(v)
+}
+
+// addBridgeEcosystemDefaults declares every content bridge ecosystem key.
+// Viper applies an environment variable only to a known key, so each key
+// that stage or prod may override must have a default here. The defaults
+// keep the java-remediated behavior and leave python-remediated disabled.
+func addBridgeEcosystemDefaults(v *viper.Viper) {
+	v.SetDefault("ecosystem.java.remediated.registry_url", "https://packages.redhat.com/lightwell/java/remediated")
+	v.SetDefault("ecosystem.java.remediated.registry_osv_url", "https://packages.redhat.com/lightwell/osv/java/remediated")
+	v.SetDefault("ecosystem.java.remediated.registry_vex_url", "https://packages.redhat.com/lightwell/vex/java/remediated")
+	v.SetDefault("ecosystem.python.remediated.registry_url", "https://packages.redhat.com/lightwell/python/remediated")
+	v.SetDefault("ecosystem.python.remediated.registry_osv_url", "https://packages.redhat.com/lightwell/osv/python/remediated")
+	v.SetDefault("ecosystem.python.remediated.registry_vex_url", "")
+
+	for _, partner := range []string{"jfrog_bridge", "sonatype_bridge"} {
+		v.SetDefault(partner+".ecosystems.java.discovery", "maven")
+		v.SetDefault(partner+".ecosystems.java.purl_type", "maven")
+		v.SetDefault(partner+".ecosystems.java.name_form", "group_artifact")
+		v.SetDefault(partner+".ecosystems.java.signature_suffix", ".asc")
+		v.SetDefault(partner+".ecosystems.java.index_path_template", "")
+		v.SetDefault(partner+".ecosystems.java.access.remediated.enabled", true)
+
+		v.SetDefault(partner+".ecosystems.python.discovery", "package_index")
+		v.SetDefault(partner+".ecosystems.python.purl_type", "pypi")
+		v.SetDefault(partner+".ecosystems.python.name_form", "bare")
+		v.SetDefault(partner+".ecosystems.python.signature_suffix", ".asc")
+		v.SetDefault(partner+".ecosystems.python.index_path_template", "")
+		v.SetDefault(partner+".ecosystems.python.access.remediated.enabled", false)
+	}
+
+	v.SetDefault("jfrog_bridge.ecosystems.java.layout", "maven")
+	v.SetDefault("jfrog_bridge.ecosystems.java.access.remediated.catalog_repo", "redhat-partner-maven-lightwell")
+	v.SetDefault("jfrog_bridge.ecosystems.python.layout", "pypi")
+	v.SetDefault("jfrog_bridge.ecosystems.python.access.remediated.catalog_repo", "redhat-partner-pypi-lightwell")
 }
 
 func addStorageDefaults(v *viper.Viper) {

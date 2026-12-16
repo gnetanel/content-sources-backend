@@ -178,7 +178,7 @@ func TestNewS3Uploader_IgnoresAmbientAWSEnv(t *testing.T) {
 	t.Setenv("AWS_REGION", "eu-west-1")
 
 	u, err := newS3Uploader(sonatypeConfig{
-		registryConfig: registryConfig{RequestTimeout: 5},
+		RequestTimeout: 5,
 		S3URL:          server.URL,
 		S3Bucket:       "partner-bucket",
 		S3Region:       "us-east-1",

@@ -38,6 +38,53 @@ func TestLightwellDownloadConfig(t *testing.T) {
 	}
 }
 
+func loadBridgeConfigFromEnv(t *testing.T) Configuration {
+	t.Helper()
+	v := viper.New()
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	setDefaults(v)
+	var loaded Configuration
+	assert.NoError(t, v.Unmarshal(&loaded))
+	return loaded
+}
+
+func TestBridgeEcosystemDefaults(t *testing.T) {
+	loaded := loadBridgeConfigFromEnv(t)
+
+	java := loaded.Ecosystem["java"]["remediated"]
+	assert.Equal(t, "https://packages.redhat.com/lightwell/java/remediated", java.RegistryURL)
+	assert.Equal(t, "https://packages.redhat.com/lightwell/osv/java/remediated", java.RegistryOSVURL)
+	assert.Equal(t, "https://packages.redhat.com/lightwell/vex/java/remediated", java.RegistryVEXURL)
+	assert.Equal(t, "", loaded.Ecosystem["python"]["remediated"].RegistryVEXURL)
+
+	for name, ecosystems := range map[string]map[string]BridgeEcosystem{
+		"jfrog":    loaded.JFrogBridge.Ecosystems,
+		"sonatype": loaded.SonatypeBridge.Ecosystems,
+	} {
+		assert.Equal(t, "maven", ecosystems["java"].Discovery, name)
+		assert.Equal(t, "group_artifact", ecosystems["java"].NameForm, name)
+		assert.True(t, ecosystems["java"].Access["remediated"].Enabled, name)
+		assert.Equal(t, "package_index", ecosystems["python"].Discovery, name)
+		assert.Equal(t, "pypi", ecosystems["python"].PurlType, name)
+		assert.False(t, ecosystems["python"].Access["remediated"].Enabled, name)
+	}
+	assert.Equal(t, "maven", loaded.JFrogBridge.Ecosystems["java"].Layout)
+	assert.Equal(t, "redhat-partner-maven-lightwell", loaded.JFrogBridge.Ecosystems["java"].Access["remediated"].CatalogRepo)
+}
+
+func TestBridgeEcosystemEnvOverrideNested(t *testing.T) {
+	t.Setenv("ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_URL", "https://stage.example/java/remediated")
+	t.Setenv("SONATYPE_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED", "true")
+	t.Setenv("JFROG_BRIDGE_ECOSYSTEMS_JAVA_ACCESS_REMEDIATED_CATALOG_REPO", "stage-maven")
+
+	loaded := loadBridgeConfigFromEnv(t)
+	assert.Equal(t, "https://stage.example/java/remediated", loaded.Ecosystem["java"]["remediated"].RegistryURL)
+	assert.True(t, loaded.SonatypeBridge.Ecosystems["python"].Access["remediated"].Enabled)
+	assert.False(t, loaded.JFrogBridge.Ecosystems["python"].Access["remediated"].Enabled)
+	assert.Equal(t, "stage-maven", loaded.JFrogBridge.Ecosystems["java"].Access["remediated"].CatalogRepo)
+}
+
 func TestImageBuilderUsernameConfig(t *testing.T) {
 	t.Setenv("CLIENTS_PULP_IMAGE_BUILDER_USERNAME", "test-org|test-image-builder")
 	v := viper.New()

@@ -35,16 +35,9 @@ func TestLoadSonatypeConfig(t *testing.T) {
 			SecretKey: "partner-secret-key",
 		},
 		UsePathStyle:    true,
-		RegistryURL:     "https://test.registry/java",
-		RegistryOSVURL:  "https://test.registry/osv",
-		RegistryVEXURL:  "https://test.registry/vex",
 		ConsumerGroupID: "test-group",
 		MaxRetries:      5,
 		RequestTimeout:  30,
-	}
-	config.LoadedConfig.Clients.Lightwell = config.Lightwell{
-		Username: "user",
-		Password: "pass",
 	}
 	config.LoadedConfig.Loaded = true
 
@@ -57,20 +50,15 @@ func TestLoadSonatypeConfig(t *testing.T) {
 	assert.Equal(t, "partner-access-key", cfg.S3AccessKey)
 	assert.Equal(t, "partner-secret-key", cfg.S3SecretKey)
 	assert.True(t, cfg.S3UsePathStyle)
-	assert.Equal(t, "https://test.registry/java", cfg.RegistryURL)
-	assert.Equal(t, "https://test.registry/osv", cfg.RegistryOSVURL)
-	assert.Equal(t, "https://test.registry/vex", cfg.RegistryVEXURL)
 	assert.Equal(t, "test-group", cfg.ConsumerGroupID)
 	assert.Equal(t, 5, cfg.MaxRetries)
 	assert.Equal(t, 30, cfg.RequestTimeout)
-	assert.Equal(t, "user", cfg.RegistryUsername)
-	assert.Equal(t, "pass", cfg.RegistryPassword)
 }
 
-func TestLoadConfig_FlatSonatypeBlock(t *testing.T) {
-	// The existing flat sonatype_bridge block drives the Sonatype partner:
-	// without enabled: true the consumer stays off, and the consumer group
-	// comes from sonatype_bridge.consumer_group_id.
+func TestLoadConfig_SonatypeBlock(t *testing.T) {
+	// The sonatype_bridge block drives the Sonatype partner: without
+	// enabled: true the consumer stays off, and the consumer group comes
+	// from sonatype_bridge.consumer_group_id.
 	config.LoadedConfig.SonatypeBridge = config.SonatypeBridge{
 		ConsumerGroupID: "content-sources-sonatype-bridge",
 		S3: config.ObjectStore{
@@ -133,7 +121,7 @@ func TestSonatypePartner_MissingS3ConfigNotCreated(t *testing.T) {
 }
 
 func TestSonatypeHandler_Name(t *testing.T) {
-	assert.Equal(t, "sonatype", newSonatypeHandler(nil, nil).Name())
+	assert.Equal(t, "sonatype", newTestSonatypeHandler(nil, nil).Name())
 }
 
 func TestSonatypeHandler_Status(t *testing.T) {
@@ -146,22 +134,31 @@ func TestSonatypeHandler_Status(t *testing.T) {
 			AccessKey: "partner-access-key",
 			SecretKey: "partner-secret-key",
 		},
-		RegistryURL:    "https://test.registry",
-		RegistryOSVURL: "https://test.osv",
-		RegistryVEXURL: "https://test.vex",
 	}
 	config.LoadedConfig.Loaded = true
 
-	status := newSonatypeHandler(nil, nil).Status()
+	entry := testJavaEntry("https://test.registry")
+	entry.Layout, entry.CatalogRepo = "", ""
+	entry.RegistryOSVURL, entry.RegistryVEXURL = "https://test.osv", "https://test.vex"
+	handler := newSonatypeHandler(nil, []sonatypeRoute{{entry: entry}})
+
 	assert.Equal(t, map[string]interface{}{
-		"enabled":          true,
-		"s3_url":           "http://s3.example",
-		"s3_bucket":        "partner-bucket",
-		"s3_region":        "us-east-1",
-		"registry_url":     "https://test.registry",
-		"registry_osv_url": "https://test.osv",
-		"registry_vex_url": "https://test.vex",
-	}, status, "status must not expose credentials")
+		"enabled":   true,
+		"s3_url":    "http://s3.example",
+		"s3_bucket": "partner-bucket",
+		"s3_region": "us-east-1",
+		"ecosystems": map[string]interface{}{
+			"java-remediated": map[string]interface{}{
+				"enabled":          true,
+				"discovery":        "maven",
+				"purl_type":        "maven",
+				"name_form":        "group_artifact",
+				"registry_url":     "https://test.registry",
+				"registry_osv_url": "https://test.osv",
+				"registry_vex_url": "https://test.vex",
+			},
+		},
+	}, handler.Status(), "status must not expose credentials")
 }
 
 func TestSonatypeHandler_Health(t *testing.T) {
@@ -186,7 +183,7 @@ func TestSonatypeHandler_Health(t *testing.T) {
 			defer registryServer.Close()
 
 			registry := &httpRegistryClient{httpClient: registryServer.Client(), osvURL: registryServer.URL}
-			handler := newSonatypeHandler(registry, newTestS3Uploader(s3Server))
+			handler := newTestSonatypeHandler(registry, newTestS3Uploader(s3Server))
 
 			healthy, body := handler.Health(context.Background())
 			resp, ok := body.(sonatypeHealthResponse)
@@ -205,7 +202,7 @@ func TestSonatypeHandler_InvalidVEXTimestampNotUploaded(t *testing.T) {
 	registry := newFakeRegistry()
 	registry.vex.Timestamp = "not-a-date"
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	err := handler.Process(context.Background(), springRemediation())
 	require.Error(t, err)
@@ -214,11 +211,11 @@ func TestSonatypeHandler_InvalidVEXTimestampNotUploaded(t *testing.T) {
 }
 
 func TestSonatypeVEXName(t *testing.T) {
-	name, err := sonatypeVEXName(VEXDocument{vexCandidate: vexCandidate{CVEID: "CVE-2025-41249", Timestamp: testVEXTimestamp}})
+	name, err := sonatypeVEXName("CVE-2025-41249", testVEXTimestamp)
 	require.NoError(t, err)
 	assert.Equal(t, testVEXDeliveredName, name)
 
-	name, err = sonatypeVEXName(VEXDocument{vexCandidate: vexCandidate{Timestamp: testVEXTimestamp}})
+	name, err = sonatypeVEXName("", testVEXTimestamp)
 	require.NoError(t, err)
 	assert.Equal(t, "2026-07-15T14:02:27Z.bom.json", name)
 }
@@ -270,11 +267,11 @@ func TestSonatypeHandler_SpringCore(t *testing.T) {
 	}
 	uploader := newTestS3Uploader(s3Server)
 
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	rem := Remediation{
-		GroupID:     "org.springframework",
-		ArtifactID:  "spring-core",
+		Namespace:   "org.springframework",
+		Name:        "spring-core",
 		Version:     "5.3.18.rhlw-00003",
 		BaseVersion: "5.3.18",
 		CVEsFixed:   []string{"CVE-2025-41249"},
@@ -402,7 +399,7 @@ func newSonatypePipelineHandlerVEX(registryServer, osvServer, vexServer, s3Serve
 		vexURL:      vexServer.URL,
 		maxRetries:  0,
 	}
-	return newSonatypeHandler(registry, newTestS3Uploader(s3Server))
+	return newTestSonatypeHandler(registry, newTestS3Uploader(s3Server))
 }
 
 func TestSonatypeConsumeClaim_ChecksumMismatchCommitsOffset(t *testing.T) {
@@ -410,7 +407,7 @@ func TestSonatypeConsumeClaim_ChecksumMismatchCommitsOffset(t *testing.T) {
 	// non-retryable: nothing is uploaded and the offset is committed.
 	uploader := newFakeS3Uploader()
 	reg := prometheus.NewRegistry()
-	handler := newTestBridgeHandler(newSonatypeHandler(newFakeRegistry(), uploader), reg)
+	handler := newTestBridgeHandler(newTestSonatypeHandler(newFakeRegistry(), uploader), reg)
 
 	payload := `{"specversion":"1.0","type":"com.redhat.console.lightwelll.lightwell-advisory-created","eventtype":"java-remediated","data":[{"metadata":{},"payload":{"package_name":"org.springframework:spring-core","releases":[{"release_names":[{"name":"5.3.18.rhlw-00003"}],"related_cve":[{"cve":"CVE-2025-41249","severity":"important"}],"artifact_checksums":{"spring-core-5.3.18.rhlw-00003.jar":"0000000000000000000000000000000000000000000000000000000000000000"}}]}}]}`
 
@@ -428,7 +425,7 @@ func TestSonatypeConsumeClaim_ObjectConflictCommitsOffset(t *testing.T) {
 	uploader.objects["vex/"+testVEXDeliveredName] = uploadedObject{data: []byte("other")}
 
 	reg := prometheus.NewRegistry()
-	handler := newTestBridgeHandler(newSonatypeHandler(newFakeRegistry(), uploader), reg)
+	handler := newTestBridgeHandler(newTestSonatypeHandler(newFakeRegistry(), uploader), reg)
 
 	session := &mockConsumerGroupSession{ctx: context.Background()}
 	require.NoError(t, handler.ConsumeClaim(session, claimWith(springPayload)))
@@ -441,7 +438,7 @@ func TestSonatypeConsumeClaim_ObjectConflictCommitsOffset(t *testing.T) {
 func TestSonatypeHandler_UploadsBundleToS3(t *testing.T) {
 	registry := newFakeRegistry()
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	require.NoError(t, handler.Process(context.Background(), springRemediation()))
 
@@ -484,7 +481,7 @@ func TestSonatypeHandler_BundleIncludesSourcesAndJavadoc(t *testing.T) {
 		"javadoc": []byte("javadoc-bytes"),
 	}
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	require.NoError(t, handler.Process(context.Background(), springRemediation()))
 
@@ -500,7 +497,7 @@ func TestSonatypeHandler_ClassifierFetchError(t *testing.T) {
 	registry := newFakeRegistry()
 	registry.classifierErr = errors.New("HTTP 500")
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	err := handler.Process(context.Background(), springRemediation())
 	require.Error(t, err)
@@ -512,7 +509,7 @@ func TestSonatypeHandler_EmptyGroupOmitsNamespace(t *testing.T) {
 	registry := newFakeRegistry()
 	registry.sbom = []byte(`{"serialNumber":"urn:uuid:` + testSBOMUUID + `","components":[{"name":"spring-core","version":"5.3.18.rhlw-00003","purl":"pkg:maven/org.springframework/spring-core@5.3.18.rhlw-00003"}]}`)
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	require.NoError(t, handler.Process(context.Background(), springRemediation()))
 	assert.Contains(t, uploader.objects, "packages/maven/spring-core/5.3.18.rhlw-00003/spring-core-5.3.18.rhlw-00003.zip")
@@ -531,7 +528,7 @@ func TestSonatypeHandler_SBOMMismatchNotUploaded(t *testing.T) {
 			registry := newFakeRegistry()
 			registry.sbom = []byte(sbom)
 			uploader := newFakeS3Uploader()
-			handler := newSonatypeHandler(registry, uploader)
+			handler := newTestSonatypeHandler(registry, uploader)
 
 			err := handler.Process(context.Background(), springRemediation())
 			require.Error(t, err)
@@ -544,7 +541,7 @@ func TestSonatypeHandler_SBOMMismatchNotUploaded(t *testing.T) {
 func TestSonatypeHandler_S3UploadError(t *testing.T) {
 	uploader := newFakeS3Uploader()
 	uploader.uploadErr = errors.New("access denied")
-	handler := newSonatypeHandler(newFakeRegistry(), uploader)
+	handler := newTestSonatypeHandler(newFakeRegistry(), uploader)
 
 	err := handler.Process(context.Background(), springRemediation())
 	require.Error(t, err)
@@ -555,7 +552,7 @@ func TestSonatypeHandler_S3UploadError(t *testing.T) {
 func TestSonatypeHandler_S3VerifyError(t *testing.T) {
 	uploader := newFakeS3Uploader()
 	uploader.verifyErr = errors.New("not found")
-	handler := newSonatypeHandler(newFakeRegistry(), uploader)
+	handler := newTestSonatypeHandler(newFakeRegistry(), uploader)
 
 	err := handler.Process(context.Background(), springRemediation())
 	require.Error(t, err)
@@ -566,7 +563,7 @@ func TestSonatypeHandler_EmbargoedOSVNotUploaded(t *testing.T) {
 	registry := newFakeRegistry()
 	registry.osv = []OSVRecord{{CVEID: "LTWL-0001"}}
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	err := handler.Process(context.Background(), springRemediation())
 	require.Error(t, err)
@@ -577,7 +574,7 @@ func TestSonatypeHandler_EmbargoedOSVNotUploaded(t *testing.T) {
 
 func TestSonatypeHandler_ChecksumMismatchNotUploaded(t *testing.T) {
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(newFakeRegistry(), uploader)
+	handler := newTestSonatypeHandler(newFakeRegistry(), uploader)
 
 	rem := springRemediation()
 	rem.Checksums = map[string]string{"spring-core-5.3.18.rhlw-00003.jar": "deadbeef"}
@@ -592,7 +589,7 @@ func TestSonatypeHandler_S3PathsOverHTTP(t *testing.T) {
 	server, reqs, mu := newRecordingS3Server(200)
 	defer server.Close()
 
-	handler := newSonatypeHandler(newFakeRegistry(), newTestS3Uploader(server))
+	handler := newTestSonatypeHandler(newFakeRegistry(), newTestS3Uploader(server))
 	require.NoError(t, handler.Process(context.Background(), springRemediation()))
 
 	mu.Lock()
@@ -614,7 +611,7 @@ func TestSonatypeHandler_S3PathsOverHTTP(t *testing.T) {
 
 func TestSonatypeHandler_RerunSkipsIdenticalObjects(t *testing.T) {
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(newFakeRegistry(), uploader)
+	handler := newTestSonatypeHandler(newFakeRegistry(), uploader)
 
 	require.NoError(t, handler.Process(context.Background(), springRemediation()))
 	require.NoError(t, handler.Process(context.Background(), springRemediation()),
@@ -627,7 +624,7 @@ func TestSonatypeHandler_VEXConflictStopsDelivery(t *testing.T) {
 	uploader := newFakeS3Uploader()
 	vexKey := "vex/" + testVEXDeliveredName
 	uploader.objects[vexKey] = uploadedObject{data: []byte(`{"different":true}`), contentType: "application/json"}
-	handler := newSonatypeHandler(newFakeRegistry(), uploader)
+	handler := newTestSonatypeHandler(newFakeRegistry(), uploader)
 
 	err := handler.Process(context.Background(), springRemediation())
 	require.Error(t, err)
@@ -645,7 +642,7 @@ func TestSonatypeHandler_UploadsBundledVEX(t *testing.T) {
 		Data:         []byte("bundled"),
 	}
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	rem := springRemediation()
 	rem.CVEsFixed = []string{"CVE-2025-41249", "CVE-2023-20860"}
@@ -656,7 +653,7 @@ func TestSonatypeHandler_UploadsBundledVEX(t *testing.T) {
 
 func TestSonatypeHandler_PassesSBOMSerialToFetchVEX(t *testing.T) {
 	registry := newFakeRegistry()
-	handler := newSonatypeHandler(registry, newFakeS3Uploader())
+	handler := newTestSonatypeHandler(registry, newFakeS3Uploader())
 
 	require.NoError(t, handler.Process(context.Background(), springRemediation()))
 	assert.Equal(t, "urn:uuid:"+testSBOMUUID, registry.vexSerial)
@@ -667,7 +664,7 @@ func TestSonatypeHandler_SBOMWithoutSerialNotUploaded(t *testing.T) {
 	registry := newFakeRegistry()
 	registry.sbom = []byte(`{"components":[{"group":"org.springframework","name":"spring-core","version":"5.3.18.rhlw-00003","purl":"pkg:maven/org.springframework/spring-core@5.3.18.rhlw-00003"}]}`)
 	uploader := newFakeS3Uploader()
-	handler := newSonatypeHandler(registry, uploader)
+	handler := newTestSonatypeHandler(registry, uploader)
 
 	err := handler.Process(context.Background(), springRemediation())
 	require.Error(t, err)
@@ -679,7 +676,7 @@ func TestSonatypeHandler_NoPrefixKeysStartWithPackages(t *testing.T) {
 	server, reqs, mu := newRecordingS3Server(200)
 	defer server.Close()
 
-	handler := newSonatypeHandler(newFakeRegistry(), newTestS3Uploader(server))
+	handler := newTestSonatypeHandler(newFakeRegistry(), newTestS3Uploader(server))
 	require.NoError(t, handler.Process(context.Background(), springRemediation()))
 
 	mu.Lock()

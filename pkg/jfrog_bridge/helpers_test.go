@@ -132,15 +132,76 @@ func claimWith(payloads ...string) *mockConsumerGroupClaim {
 }
 
 // fakePartner is a PartnerHandler that records calls and returns a fixed error.
+// Without ecosystems it serves the default java-remediated entry.
 type fakePartner struct {
-	name    string
-	err     error
-	mu      sync.Mutex
-	calls   []Remediation
-	healthy bool
+	name       string
+	err        error
+	mu         sync.Mutex
+	calls      []Remediation
+	healthy    bool
+	ecosystems ecosystemSet
 }
 
 func (f *fakePartner) Name() string { return f.name }
+
+func (f *fakePartner) Ecosystems() ecosystemSet {
+	if f.ecosystems == nil {
+		return testEcosystems(testJavaEntry(""))
+	}
+	return f.ecosystems
+}
+
+// testJavaEntry is the java-remediated entry the code defaults produce.
+func testJavaEntry(registryURL string) ecosystemEntry {
+	return ecosystemEntry{
+		EventType:       defaultEventType,
+		Enabled:         true,
+		Discovery:       discoveryMaven,
+		PurlType:        purlTypeMaven,
+		NameForm:        nameFormGroupArtifact,
+		SignatureSuffix: ".asc",
+		Layout:          layoutMaven,
+		CatalogRepo:     "test-repo",
+		registryConfig:  registryConfig{RegistryURL: registryURL},
+	}
+}
+
+// testPythonEntry is a python-remediated entry with the VEX in the index.
+func testPythonEntry(registryURL string, enabled bool) ecosystemEntry {
+	return ecosystemEntry{
+		EventType:       "python-remediated",
+		Enabled:         enabled,
+		Discovery:       discoveryPackageIndex,
+		PurlType:        "pypi",
+		NameForm:        nameFormBare,
+		SignatureSuffix: ".asc",
+		registryConfig:  registryConfig{RegistryURL: registryURL},
+	}
+}
+
+func testEcosystems(entries ...ecosystemEntry) ecosystemSet {
+	set := ecosystemSet{}
+	for _, e := range entries {
+		set[e.EventType] = e
+	}
+	return set
+}
+
+func mavenRef(groupID, artifactID string) packageRef {
+	return packageRef{PurlType: purlTypeMaven, Namespace: groupID, Name: artifactID}
+}
+
+// newTestJFrogHandler builds a JFrog handler with one java-remediated route.
+func newTestJFrogHandler(registry RegistryClient, jfrog JFrogClient, registryURL string) *jfrogHandler {
+	return newJFrogHandler(jfrog, []jfrogRoute{{entry: testJavaEntry(registryURL), registry: registry, jfrog: jfrog}})
+}
+
+// newTestSonatypeHandler builds a Sonatype handler with one java-remediated route.
+func newTestSonatypeHandler(registry RegistryClient, uploader S3Uploader) *sonatypeHandler {
+	entry := testJavaEntry("")
+	entry.Layout, entry.CatalogRepo = "", ""
+	return newSonatypeHandler(uploader, []sonatypeRoute{{entry: entry, registry: registry}})
+}
 
 func (f *fakePartner) Process(_ context.Context, rem Remediation) error {
 	f.mu.Lock()
@@ -167,8 +228,8 @@ func readSpringPOM(t *testing.T) []byte {
 
 func springRemediation() Remediation {
 	return Remediation{
-		GroupID:     "org.springframework",
-		ArtifactID:  "spring-core",
+		Namespace:   "org.springframework",
+		Name:        "spring-core",
 		Version:     "5.3.18.rhlw-00003",
 		BaseVersion: "5.3.18",
 		CVEsFixed:   []string{"CVE-2025-41249"},
@@ -215,13 +276,20 @@ type fakeRegistry struct {
 	vexSerial           string
 	vexCVEs             []string
 	vexSBOMTime         time.Time
+	vexCalls            int
 	osv                 []OSVRecord
+	osvRef              packageRef
 	classifiers         map[string][]byte
 	classifierErr       error
 	classifierCalls     []string
+	// urls serves FetchURL. A missing URL is an HTTP 404 error.
+	urls      map[string][]byte
+	urlCalls  []string
+	fetchJARs int
 }
 
 func (f *fakeRegistry) FetchJAR(_ context.Context, _, _, _ string) ([]byte, string, error) {
+	f.fetchJARs++
 	sum := sha256.Sum256(f.jar)
 	return f.jar, hex.EncodeToString(sum[:]), nil
 }
@@ -242,15 +310,26 @@ func (f *fakeRegistry) FetchSBOM(_ context.Context, _, _, _ string) ([]byte, []b
 	return f.sbom, f.asc, nil
 }
 
-func (f *fakeRegistry) FetchOSVRecords(_ context.Context, _, _, _ string) ([]OSVRecord, error) {
+func (f *fakeRegistry) FetchOSVRecords(_ context.Context, pkg packageRef, _ string) ([]OSVRecord, error) {
+	f.osvRef = pkg
 	return f.osv, nil
 }
 
-func (f *fakeRegistry) FetchVEX(_ context.Context, cveIDs []string, _, _, _, serialNumber string, sbomTime time.Time) (VEXDocument, error) {
+func (f *fakeRegistry) FetchVEX(_ context.Context, cveIDs []string, _ packageRef, _, serialNumber string, sbomTime time.Time) (VEXDocument, error) {
+	f.vexCalls++
 	f.vexSerial = serialNumber
 	f.vexCVEs = cveIDs
 	f.vexSBOMTime = sbomTime
 	return f.vex, nil
+}
+
+func (f *fakeRegistry) FetchURL(_ context.Context, rawURL string) ([]byte, error) {
+	f.urlCalls = append(f.urlCalls, rawURL)
+	data, ok := f.urls[rawURL]
+	if !ok {
+		return nil, &httpStatusError{StatusCode: http.StatusNotFound, URL: rawURL}
+	}
+	return data, nil
 }
 
 func (f *fakeRegistry) Ping(_ context.Context) error { return nil }

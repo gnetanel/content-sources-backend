@@ -38,6 +38,9 @@ func (sonarSourceHandler) Status() map[string]interface{} {
 	return map[string]interface{}{"enabled": false}
 }
 
+// Ecosystems is empty: no event type is configured for SonarSource.
+func (sonarSourceHandler) Ecosystems() ecosystemSet { return ecosystemSet{} }
+
 func (sonarSourceHandler) Health(context.Context) (bool, interface{}) {
 	return false, map[string]interface{}{
 		"healthy": false,

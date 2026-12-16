@@ -51,7 +51,7 @@ func TestRunSimulateTask_EmbargoedPayload(t *testing.T) {
 	// The handler re-checks the embargo, so a bad payload never reaches the partner.
 	fp := &fakePartner{name: "test"}
 	task, payload := simulateTaskInfo(t, "test", Remediation{
-		GroupID: "org.test", ArtifactID: "test", Version: "1.0.rhlw-00001",
+		Namespace: "org.test", Name: "test", Version: "1.0.rhlw-00001",
 		CVEsFixed: []string{"LTWL-0001"},
 	})
 	var embargoErr *EmbargoError
@@ -113,4 +113,14 @@ func TestRunSimulateTask_SonatypePipeline(t *testing.T) {
 	bh := newTestBridgeHandler(newSonatypePipelineHandler(registryServer, osvServer, s3Server), nil)
 	task, payload := simulateTaskInfo(t, "sonatype", springRemediation())
 	require.NoError(t, runSimulateTask(context.Background(), bh, task, payload))
+}
+
+func TestParseSimulatePayload_LegacyKeys(t *testing.T) {
+	// A task queued before the Namespace/Name rename still runs.
+	task := &models.TaskInfo{Id: uuid.New(), Typename: config.BridgeSimulateTask, Payload: []byte(
+		`{"partner":"sonatype","remediation":{"GroupID":"org.springframework","ArtifactID":"spring-core","Version":"5.3.18.rhlw-00003","BaseVersion":"5.3.18","CVEsFixed":["CVE-2025-41249"],"Checksums":null}}`)}
+	payload, err := parseSimulatePayload(task)
+	require.NoError(t, err)
+	assert.Equal(t, "sonatype", payload.Partner)
+	assert.Equal(t, springRemediation(), payload.Remediation)
 }
