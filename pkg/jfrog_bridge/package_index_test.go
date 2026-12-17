@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,14 +14,16 @@ import (
 const (
 	pyRegistryURL = "https://registry.example/lightwell/python/remediated"
 	pyVersion     = "43.0.3+rhlw.1"
-	pyDir         = pyRegistryURL + "/cryptography/43.0.3%2Brhlw.1"
-	pyIndexURL    = pyDir + "/" + packageIndexFilename
+	pyDir         = pyRegistryURL + "/cryptography"
+	pyIndexURL    = pyDir + "/cryptography-43.0.3%2Brhlw.1_PACKAGE_INDEX.json"
 	pySBOMUUID    = "8a4b6c1d-2e9f-4a7b-b3c5-6d8e0f1a2b3c"
 	pyWheel       = "cryptography-43.0.3+rhlw.1-cp39-abi3-manylinux_2_28_x86_64.whl"
 	pySdist       = "cryptography-43.0.3+rhlw.1.tar.gz"
 	pyMetadata    = pyWheel + ".metadata"
 	pySBOM        = "cryptography-43.0.3+rhlw.1.bom.json"
-	pyVEX         = "cryptography-43.0.3+rhlw.1.vex.json"
+	// pyVEXName is the VEX file name in the python-remediated VEX directory.
+	pyVEXName      = "CVE-2024-12797-2026-12-01T10:00:00+00:00.bom.json"
+	pyVEXTimestamp = "2026-12-01T10:00:00+00:00"
 )
 
 var (
@@ -43,8 +46,6 @@ func newPyFixture() *pyFixture {
 			pyMetadata:       []byte("Metadata-Version: 2.1\n"),
 			pySBOM:           pySBOMBody,
 			pySBOM + ".asc":  testASCBody,
-			pyVEX:            pyVEXBody,
-			pyVEX + ".asc":   testASCBody,
 		},
 	}
 	f.index = packageIndex{
@@ -57,7 +58,7 @@ func newPyFixture() *pyFixture {
 		role FileRole
 		name string
 	}{
-		{roleBinary, pyWheel}, {roleSource, pySdist}, {roleExtra, pyMetadata}, {roleSBOM, pySBOM}, {roleVEX, pyVEX},
+		{roleBinary, pyWheel}, {roleSource, pySdist}, {roleExtra, pyMetadata}, {roleSBOM, pySBOM},
 	} {
 		f.index.Files = append(f.index.Files, packageIndexFile{Role: file.role, Filename: file.name, SHA256: sha256Hex(f.files[file.name])})
 	}
@@ -70,6 +71,10 @@ func (f *pyFixture) registry(t *testing.T) *fakeRegistry {
 	require.NoError(t, err)
 	reg := newFakeRegistry()
 	reg.osv = []OSVRecord{{CVEID: "CVE-2024-12797"}}
+	reg.vex = VEXDocument{
+		vexCandidate: vexCandidate{Filename: pyVEXName, Timestamp: pyVEXTimestamp, CVEID: "CVE-2024-12797"},
+		Data:         pyVEXBody,
+	}
 	reg.urls = map[string][]byte{pyIndexURL: indexData}
 	for name, data := range f.files {
 		reg.urls[pyDir+"/"+escapePathSegment(name)] = data
@@ -109,15 +114,17 @@ func TestPackageIndex_Fetch(t *testing.T) {
 	assert.Equal(t, testASCBody, fs.SBOM.Signature)
 	assert.Equal(t, "urn:uuid:"+pySBOMUUID, fs.SBOMSerial)
 	assert.Equal(t, pyVEXBody, fs.VEX.Data)
-	assert.Equal(t, testASCBody, fs.VEX.Signature)
+	assert.Equal(t, pyVEXName, fs.VEX.Filename)
 	assert.Equal(t, "CVE-2024-12797", fs.VEXCVEID)
-	assert.Equal(t, "2026-12-01T10:00:00Z", fs.VEXTimestamp)
+	assert.Equal(t, pyVEXTimestamp, fs.VEXTimestamp)
 
 	assert.Equal(t, "python-remediated", fs.EventType)
 	assert.Equal(t, "pypi", fs.PurlType)
 	assert.Equal(t, pyRegistryURL, fs.RegistryURL)
 	assert.Equal(t, packageRef{PurlType: "pypi", Name: "cryptography"}, reg.osvRef)
-	assert.Zero(t, reg.vexCalls, "an empty registry_vex_url takes the VEX from the index")
+	assert.Equal(t, 1, reg.vexCalls, "the VEX comes from the registry_vex_url directory")
+	assert.Equal(t, "urn:uuid:"+pySBOMUUID, reg.vexSerial)
+	assert.Equal(t, []string{"CVE-2024-12797"}, reg.vexCVEs)
 	assert.Zero(t, reg.fetchJARs)
 	for _, u := range reg.urlCalls {
 		assert.NotRegexp(t, `\.sha(256|512)$`, u)
@@ -125,7 +132,7 @@ func TestPackageIndex_Fetch(t *testing.T) {
 }
 
 func TestPackageIndex_MissingSignature(t *testing.T) {
-	for _, name := range []string{pySBOM + ".asc", pyWheel + ".asc", pyVEX + ".asc"} {
+	for _, name := range []string{pySBOM + ".asc", pyWheel + ".asc"} {
 		t.Run(name, func(t *testing.T) {
 			f := newPyFixture()
 			delete(f.files, name)
@@ -163,26 +170,34 @@ func TestPackageIndex_MissingFile(t *testing.T) {
 	assert.Contains(t, err.Error(), "fetch "+pySdist)
 }
 
-func TestPackageIndex_VexSource(t *testing.T) {
-	entry := testPythonEntry(pyRegistryURL, true)
-	entry.RegistryVEXURL = "https://registry.example/lightwell/vex/python/remediated"
-
-	_, err := fetchPy(t, newPyFixture().registry(t), entry, pyRemediation())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "want 0 when registry_vex_url is set")
-
+func TestPackageIndex_RejectsVEXRole(t *testing.T) {
+	// The VEX document comes from registry_vex_url; an index that lists one
+	// is rejected before anything is downloaded.
 	f := newPyFixture()
-	f.index.Files = f.index.Files[:4] // drop the vex entry
+	f.files["cryptography.vex.json"] = []byte("{}")
+	f.index.Files = append(f.index.Files, packageIndexFile{Role: roleVEX, Filename: "cryptography.vex.json", SHA256: sha256Hex([]byte("{}"))})
 	reg := f.registry(t)
-	fs, err := fetchPy(t, reg, entry, pyRemediation())
-	require.NoError(t, err)
-	assert.Equal(t, 1, reg.vexCalls, "registry_vex_url set loads the VEX from PULP_MANIFEST")
-	assert.Equal(t, reg.vex.Data, fs.VEX.Data)
-	assert.Equal(t, packageRef{PurlType: "pypi", Name: "cryptography"}, reg.osvRef)
-
-	_, err = fetchPy(t, f.registry(t), testPythonEntry(pyRegistryURL, true), pyRemediation())
+	_, err := fetchPy(t, reg, testPythonEntry(pyRegistryURL, true), pyRemediation())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "want 1 when registry_vex_url is empty")
+	assert.Contains(t, err.Error(), "role vex")
+	assert.Equal(t, []string{pyIndexURL}, reg.urlCalls)
+	assert.Zero(t, reg.vexCalls)
+}
+
+func TestPackageIndex_VEXFetchFailure(t *testing.T) {
+	reg := newPyFixture().registry(t)
+	_, err := fetchPy(t, &failingVEXRegistry{fakeRegistry: reg}, testPythonEntry(pyRegistryURL, true), pyRemediation())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fetch VEX")
+}
+
+// failingVEXRegistry fails every VEX fetch.
+type failingVEXRegistry struct {
+	*fakeRegistry
+}
+
+func (f *failingVEXRegistry) FetchVEX(context.Context, []string, packageRef, string, string, time.Time) (VEXDocument, error) {
+	return VEXDocument{}, errors.New("no VEX file for CVE-2024-12797")
 }
 
 func TestPackageIndex_InvalidIndex(t *testing.T) {
@@ -233,34 +248,6 @@ func TestPackageIndex_EmbargoBeforeDownload(t *testing.T) {
 	assert.Equal(t, []string{pyIndexURL}, reg.urlCalls, "embargoed packages are not downloaded")
 }
 
-func TestPackageIndex_VEXMustMatchSBOM(t *testing.T) {
-	f := newPyFixture()
-	other := []byte(`{"metadata":{"timestamp":"2026-12-01T10:00:00Z"},"vulnerabilities":[{"id":"CVE-2024-12797","affects":[{"ref":"urn:cdx:99999999-0000-0000-0000-000000000000/1#x"}]}]}`)
-	f.files[pyVEX] = other
-	f.index.Files[4].SHA256 = sha256Hex(other)
-	_, err := fetchPy(t, f.registry(t), testPythonEntry(pyRegistryURL, true), pyRemediation())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "does not match SBOM")
-}
-
-func TestFileSet_VEXFromDocument(t *testing.T) {
-	f := newPyFixture()
-	multi := []byte(`{"metadata":{"timestamp":"2026-12-01T10:00:00+02:00"},"vulnerabilities":[{"id":"CVE-2024-1","affects":[{"ref":"urn:cdx:` + pySBOMUUID + `/1#x"}]},{"id":"CVE-2024-2"}]}`)
-	f.files[pyVEX] = multi
-	f.index.Files[4].SHA256 = sha256Hex(multi)
-	fs, err := fetchPy(t, f.registry(t), testPythonEntry(pyRegistryURL, true), pyRemediation())
-	require.NoError(t, err)
-	assert.Empty(t, fs.VEXCVEID, "a multi-CVE document has no single CVE ID")
-	assert.Equal(t, "2026-12-01T10:00:00+02:00", fs.VEXTimestamp)
-
-	noTime := []byte(`{"vulnerabilities":[{"id":"CVE-2024-1","affects":[{"ref":"urn:cdx:` + pySBOMUUID + `/1#x"}]}]}`)
-	f.files[pyVEX] = noTime
-	f.index.Files[4].SHA256 = sha256Hex(noTime)
-	_, err = fetchPy(t, f.registry(t), testPythonEntry(pyRegistryURL, true), pyRemediation())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "metadata.timestamp")
-}
-
 func TestPackageIndexURL(t *testing.T) {
 	tests := map[string]struct {
 		entry ecosystemEntry
@@ -273,30 +260,30 @@ func TestPackageIndexURL(t *testing.T) {
 		"bare go module path": {
 			ecosystemEntry{NameForm: nameFormBare, registryConfig: registryConfig{RegistryURL: "https://r/golang/remediated"}},
 			Remediation{Name: "github.com/org/module", Version: "v1.2.3"},
-			"https://r/golang/remediated/github.com/org/module/v1.2.3/PACKAGE_INDEX.json",
+			"https://r/golang/remediated/github.com/org/module/github.com%2Forg%2Fmodule-v1.2.3_PACKAGE_INDEX.json",
 		},
 		"npm scoped": {
 			ecosystemEntry{NameForm: nameFormNPM, registryConfig: registryConfig{RegistryURL: "https://r/npm"}},
 			Remediation{Namespace: "@types", Name: "node", Version: "1.0.0"},
-			"https://r/npm/types/node/1.0.0/PACKAGE_INDEX.json",
+			"https://r/npm/types/node/node-1.0.0_PACKAGE_INDEX.json",
 		},
 		"npm unscoped": {
 			ecosystemEntry{NameForm: nameFormNPM, registryConfig: registryConfig{RegistryURL: "https://r/npm"}},
 			Remediation{Name: "lodash", Version: "4.17.21"},
-			"https://r/npm/lodash/4.17.21/PACKAGE_INDEX.json",
+			"https://r/npm/lodash/lodash-4.17.21_PACKAGE_INDEX.json",
 		},
 		"group_artifact": {
 			ecosystemEntry{NameForm: nameFormGroupArtifact, registryConfig: registryConfig{RegistryURL: "https://r/java"}},
 			Remediation{Namespace: "org.springframework", Name: "spring-core", Version: "5.3.18.rhlw-00003"},
-			"https://r/java/org/springframework/spring-core/5.3.18.rhlw-00003/PACKAGE_INDEX.json",
+			"https://r/java/org/springframework/spring-core/spring-core-5.3.18.rhlw-00003_PACKAGE_INDEX.json",
 		},
 		"template": {
 			ecosystemEntry{
-				NameForm: nameFormBare, IndexPathTemplate: "{registry_url}/simple/{name}/{version}/{index_filename}",
+				NameForm: nameFormBare, IndexPathTemplate: "{registry_url}/simple/{name}/{index_filename}",
 				registryConfig: registryConfig{RegistryURL: "https://r/py"},
 			},
 			pyRemediation(),
-			"https://r/py/simple/cryptography/43.0.3%2Brhlw.1/PACKAGE_INDEX.json",
+			"https://r/py/simple/cryptography/cryptography-43.0.3%2Brhlw.1_PACKAGE_INDEX.json",
 		},
 	}
 	for name, tc := range tests {

@@ -870,7 +870,7 @@ parameters:
   - name: ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_OSV_URL
     description: Pulp file repo URL of python-remediated OSV files. Empty uses the code default.
   - name: ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_VEX_URL
-    description: Pulp file repo URL of python-remediated VEX files. Empty (the default) takes the VEX file from PACKAGE_INDEX.json.
+    description: Pulp file repo URL of python-remediated VEX files. Empty uses the code default.
   - name: SONATYPE_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED
     description: Whether the Sonatype bridge delivers python-remediated packages
     value: 'false'

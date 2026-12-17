@@ -56,7 +56,7 @@ func TestBridgeEcosystemDefaults(t *testing.T) {
 	assert.Equal(t, "https://packages.redhat.com/lightwell/java/remediated", java.RegistryURL)
 	assert.Equal(t, "https://packages.redhat.com/lightwell/osv/java/remediated", java.RegistryOSVURL)
 	assert.Equal(t, "https://packages.redhat.com/lightwell/vex/java/remediated", java.RegistryVEXURL)
-	assert.Equal(t, "", loaded.Ecosystem["python"]["remediated"].RegistryVEXURL)
+	assert.Equal(t, "https://packages.redhat.com/lightwell/vex/python/remediated", loaded.Ecosystem["python"]["remediated"].RegistryVEXURL)
 
 	for name, ecosystems := range map[string]map[string]BridgeEcosystem{
 		"jfrog":    loaded.JFrogBridge.Ecosystems,

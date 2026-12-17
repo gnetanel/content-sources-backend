@@ -74,23 +74,25 @@ func TestSonatype_PythonBundle(t *testing.T) {
 		assert.Equal(t, want.data, got.data, key)
 		assert.Equal(t, want.contentType, got.contentType, key)
 	}
-	assert.Len(t, uploader.objects, 4, "binary and VEX signatures are not delivered")
+	assert.Len(t, uploader.objects, 4, "the binary signature is not delivered")
 	assert.Equal(t, []string{zipKey}, uploader.verified)
 }
 
-func TestSonatype_VEXKeyFromDocument(t *testing.T) {
-	f := newPyFixture()
-	multi := []byte(`{"metadata":{"timestamp":"2026-12-01T12:00:00+02:00"},"vulnerabilities":[` +
-		`{"id":"CVE-2024-1","affects":[{"ref":"urn:cdx:` + pySBOMUUID + `/1#x"}]},{"id":"CVE-2024-2"}]}`)
-	f.files[pyVEX] = multi
-	f.index.Files[4].SHA256 = sha256Hex(multi)
+func TestSonatype_PythonBundledVEX(t *testing.T) {
+	// A multi-CVE VEX from the python VEX directory is named by its UTC
+	// build time.
+	reg := newPyFixture().registry(t)
+	reg.vex = VEXDocument{
+		vexCandidate: vexCandidate{Filename: "2026-12-01T12:00:00+02:00.bom.json", Timestamp: "2026-12-01T12:00:00+02:00"},
+		Data:         pyVEXBody,
+	}
 	uploader := newFakeS3Uploader()
 
-	require.NoError(t, newPythonSonatypeHandler(f.registry(t), uploader).Process(context.Background(), pyRemediation()))
+	require.NoError(t, newPythonSonatypeHandler(reg, uploader).Process(context.Background(), pyRemediation()))
 
 	got, ok := uploader.objects["vex/2026-12-01T10:00:00Z.bom.json"]
-	require.True(t, ok, "a multi-CVE VEX is named by its UTC build time; got %v", uploader.order)
-	assert.Equal(t, multi, got.data)
+	require.True(t, ok, "got %v", uploader.order)
+	assert.Equal(t, pyVEXBody, got.data)
 }
 
 func TestSonatype_PythonNormalizedSBOMName(t *testing.T) {

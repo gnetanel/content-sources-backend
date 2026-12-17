@@ -196,6 +196,9 @@ func validateEntry(e ecosystemEntry, hasRegistry bool) []string {
 	if e.RegistryOSVURL == "" {
 		problems = append(problems, "empty registry_osv_url")
 	}
+	if e.RegistryVEXURL == "" {
+		problems = append(problems, "empty registry_vex_url")
+	}
 	if e.PurlType == "" {
 		problems = append(problems, "empty purl_type")
 	}
@@ -210,9 +213,6 @@ func validateEntry(e ecosystemEntry, hasRegistry bool) []string {
 	case discoveryMaven:
 		if e.NameForm != nameFormGroupArtifact {
 			problems = append(problems, "discovery maven requires name_form group_artifact")
-		}
-		if e.RegistryVEXURL == "" {
-			problems = append(problems, "discovery maven requires registry_vex_url")
 		}
 	case discoveryPackageIndex:
 		if e.SignatureSuffix == "" {

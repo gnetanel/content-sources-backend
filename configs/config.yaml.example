@@ -273,7 +273,9 @@ mocks:
 
 # Lightwell registry locations, shared by every content bridge partner.
 #   ecosystem.<ecosystem>.<access>  ->  CloudEvents eventtype "<ecosystem>-<access>"
-# registry_vex_url empty: the VEX file comes from PACKAGE_INDEX.json.
+# Package files and the {name}-{version}_PACKAGE_INDEX.json of every version
+# of a package share {registry_url}/{package_path}. VEX documents always come
+# from registry_vex_url.
 # Every key below has a default in code (the values shown). Stage and prod
 # override single keys with environment variables: the key path with '.'
 # replaced by '_', uppercased, e.g. ECOSYSTEM_JAVA_REMEDIATED_REGISTRY_URL.
@@ -287,7 +289,7 @@ ecosystem:
     remediated:
       registry_url: "https://packages.redhat.com/lightwell/python/remediated"
       registry_osv_url: "https://packages.redhat.com/lightwell/osv/python/remediated"
-      registry_vex_url: ""
+      registry_vex_url: "https://packages.redhat.com/lightwell/vex/python/remediated"
 
 # Content bridge partners. Each partner has its own ecosystems map. The entry
 #   ecosystems.<ecosystem>.access.<access>

@@ -53,8 +53,7 @@ type Configuration struct {
 }
 
 // EcosystemRegistry holds the Lightwell registry URLs for one ecosystem and
-// access level. An empty RegistryVEXURL means the VEX document comes from the
-// package index.
+// access level.
 type EcosystemRegistry struct {
 	RegistryURL    string `mapstructure:"registry_url"`
 	RegistryOSVURL string `mapstructure:"registry_osv_url"`
@@ -743,7 +742,7 @@ func addBridgeEcosystemDefaults(v *viper.Viper) {
 	v.SetDefault("ecosystem.java.remediated.registry_vex_url", "https://packages.redhat.com/lightwell/vex/java/remediated")
 	v.SetDefault("ecosystem.python.remediated.registry_url", "https://packages.redhat.com/lightwell/python/remediated")
 	v.SetDefault("ecosystem.python.remediated.registry_osv_url", "https://packages.redhat.com/lightwell/osv/python/remediated")
-	v.SetDefault("ecosystem.python.remediated.registry_vex_url", "")
+	v.SetDefault("ecosystem.python.remediated.registry_vex_url", "https://packages.redhat.com/lightwell/vex/python/remediated")
 
 	for _, partner := range []string{"jfrog_bridge", "sonatype_bridge"} {
 		v.SetDefault(partner+".ecosystems.java.discovery", "maven")

@@ -19,6 +19,7 @@ func defaultSharedRegistry() map[string]map[string]config.EcosystemRegistry {
 		"python": {"remediated": {
 			RegistryURL:    "https://packages.redhat.com/lightwell/python/remediated",
 			RegistryOSVURL: "https://packages.redhat.com/lightwell/osv/python/remediated",
+			RegistryVEXURL: "https://packages.redhat.com/lightwell/vex/python/remediated",
 		}},
 	}
 }
@@ -88,7 +89,7 @@ func TestLoadConfig_DefaultsJavaEntry(t *testing.T) {
 	py, err := sonatype.lookup("python-remediated", true)
 	require.NoError(t, err)
 	assert.Equal(t, discoveryPackageIndex, py.Discovery)
-	assert.Equal(t, "", py.RegistryVEXURL)
+	assert.Equal(t, "https://packages.redhat.com/lightwell/vex/python/remediated", py.RegistryVEXURL)
 }
 
 func TestLoadConfig_EmptyEventTypeSelectsJava(t *testing.T) {
@@ -256,4 +257,20 @@ func TestPartnerNewHandler_ResolvesEcosystems(t *testing.T) {
 	config.LoadedConfig.JFrogBridge.Ecosystems = ecos
 	_, err = jfrogPartner.newHandler()
 	require.Error(t, err)
+}
+
+func TestLoadConfig_EmptyVEXURLFails(t *testing.T) {
+	// Every discovery mode loads the VEX document from registry_vex_url.
+	ecos := defaultSonatypeEcosystems()
+	py := ecos["python"]
+	py.Access = map[string]config.BridgeAccess{"remediated": {Enabled: true}}
+	ecos["python"] = py
+	shared := defaultSharedRegistry()
+	reg := shared["python"]["remediated"]
+	reg.RegistryVEXURL = ""
+	shared["python"]["remediated"] = reg
+
+	_, err := resolveSonatype(ecos, shared)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "python-remediated: empty registry_vex_url")
 }

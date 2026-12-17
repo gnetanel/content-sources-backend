@@ -166,7 +166,7 @@ func testJavaEntry(registryURL string) ecosystemEntry {
 	}
 }
 
-// testPythonEntry is a python-remediated entry with the VEX in the index.
+// testPythonEntry is a python-remediated package-index entry.
 func testPythonEntry(registryURL string, enabled bool) ecosystemEntry {
 	return ecosystemEntry{
 		EventType:       "python-remediated",
@@ -175,7 +175,11 @@ func testPythonEntry(registryURL string, enabled bool) ecosystemEntry {
 		PurlType:        "pypi",
 		NameForm:        nameFormBare,
 		SignatureSuffix: ".asc",
-		registryConfig:  registryConfig{RegistryURL: registryURL},
+		registryConfig: registryConfig{
+			RegistryURL:    registryURL,
+			RegistryOSVURL: registryURL + "/osv",
+			RegistryVEXURL: registryURL + "/vex",
+		},
 	}
 }
 
