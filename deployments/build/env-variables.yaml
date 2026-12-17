@@ -399,6 +399,8 @@ env:
     value: ${ECOSYSTEM_PYTHON_REMEDIATED_REGISTRY_VEX_URL}
   - name: SONATYPE_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED
     value: ${SONATYPE_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED}
+  - name: JFROG_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED
+    value: ${JFROG_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED}
   - name: SONATYPE_BRIDGE_S3_NAME
     valueFrom:
       secretKeyRef:
@@ -873,6 +875,9 @@ parameters:
     description: Pulp file repo URL of python-remediated VEX files. Empty uses the code default.
   - name: SONATYPE_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED
     description: Whether the Sonatype bridge delivers python-remediated packages
+    value: 'false'
+  - name: JFROG_BRIDGE_ECOSYSTEMS_PYTHON_ACCESS_REMEDIATED_ENABLED
+    description: Whether the JFrog bridge delivers python-remediated packages to its PyPI repository
     value: 'false'
   - name: SONATYPE_BRIDGE_ENABLED
     description: Whether the Sonatype bridge Kafka consumer (uploads to the partner S3 bucket) should be enabled

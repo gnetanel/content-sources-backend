@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -16,8 +17,13 @@ const maxJFrogPingBytes = 1 << 10 // 1 KB
 // JFrogClient abstracts HTTP calls to the JFrog Catalog Partners Artifactory.
 type JFrogClient interface {
 	UploadFile(ctx context.Context, repoPath string, data []byte, contentType string) error
+	// UploadFileWithParams uploads with Artifactory matrix parameters:
+	// PUT {catalog_url}/artifactory/{repo};k1=v1;k2=v2/{repoPath}.
+	UploadFileWithParams(ctx context.Context, repoPath string, params map[string]string, data []byte, contentType string) error
 	SetProperties(ctx context.Context, repoPath string, props map[string]string) error
 	VerifyDelivery(ctx context.Context, repoPath string) error
+	// ReindexPyPI recalculates the PyPI index of the repository.
+	ReindexPyPI(ctx context.Context) error
 	Ping(ctx context.Context) error
 }
 
@@ -42,7 +48,24 @@ func newJFrogClient(cfg jfrogConfig, catalogRepo string) JFrogClient {
 }
 
 func (c *httpJFrogClient) UploadFile(ctx context.Context, repoPath string, data []byte, contentType string) error {
-	uploadURL := fmt.Sprintf("%s/artifactory/%s/%s", c.catalogURL, c.catalogRepo, repoPath)
+	return c.upload(ctx, fmt.Sprintf("%s/artifactory/%s/%s", c.catalogURL, c.catalogRepo, repoPath), repoPath, data, contentType)
+}
+
+func (c *httpJFrogClient) UploadFileWithParams(ctx context.Context, repoPath string, params map[string]string, data []byte, contentType string) error {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var matrix strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&matrix, ";%s=%s", escapePathSegment(k), escapePathSegment(params[k]))
+	}
+	uploadURL := fmt.Sprintf("%s/artifactory/%s%s/%s", c.catalogURL, c.catalogRepo, matrix.String(), repoPath)
+	return c.upload(ctx, uploadURL, repoPath, data, contentType)
+}
+
+func (c *httpJFrogClient) upload(ctx context.Context, uploadURL, repoPath string, data []byte, contentType string) error {
 	err := retryWithBackoff(ctx, c.maxRetries, func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, bytes.NewReader(data))
 		if err != nil {
@@ -118,6 +141,31 @@ func (c *httpJFrogClient) VerifyDelivery(ctx context.Context, repoPath string) e
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("verify delivery: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (c *httpJFrogClient) ReindexPyPI(ctx context.Context) error {
+	reqURL := fmt.Sprintf("%s/artifactory/api/pypi/%s/reindex", c.catalogURL, c.catalogRepo)
+	err := retryWithBackoff(ctx, c.maxRetries, func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, nil)
+		if err != nil {
+			return fmt.Errorf("create reindex request: %w", err)
+		}
+		c.setAuth(req)
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil
+		}
+		return fmt.Errorf("reindex: HTTP %d", resp.StatusCode)
+	})
+	if err != nil {
+		return fmt.Errorf("reindex PyPI repository: %w", err)
 	}
 	return nil
 }

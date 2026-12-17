@@ -406,18 +406,49 @@ func (f *fakeS3Uploader) VerifyDelivery(_ context.Context, key string) error {
 
 func (f *fakeS3Uploader) Ping(_ context.Context) error { return nil }
 
-// fakeJFrogClient records uploads, property updates, and delivery checks.
+// fakeJFrogClient records uploads, property updates, delivery checks, and
+// reindex calls. calls logs every call in order ("upload <path>",
+// "properties <path>", "verify <path>", "reindex").
 type fakeJFrogClient struct {
 	mu         sync.Mutex
 	objects    map[string]uploadedObject
 	order      []string
+	params     map[string]map[string]string
 	properties map[string]map[string]string
 	verified   []string
+	reindexes  int
+	calls      []string
 	uploadErr  error
+	reindexErr error
 }
 
 func newFakeJFrogClient() *fakeJFrogClient {
-	return &fakeJFrogClient{objects: map[string]uploadedObject{}, properties: map[string]map[string]string{}}
+	return &fakeJFrogClient{
+		objects:    map[string]uploadedObject{},
+		params:     map[string]map[string]string{},
+		properties: map[string]map[string]string{},
+	}
+}
+
+func (f *fakeJFrogClient) UploadFileWithParams(ctx context.Context, repoPath string, params map[string]string, data []byte, contentType string) error {
+	if err := f.UploadFile(ctx, repoPath, data, contentType); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.params[repoPath] = params
+	return nil
+}
+
+func (f *fakeJFrogClient) ReindexPyPI(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "reindex")
+	if f.reindexErr != nil {
+		return f.reindexErr
+	}
+	f.reindexes++
+	return nil
 }
 
 func (f *fakeJFrogClient) UploadFile(_ context.Context, repoPath string, data []byte, contentType string) error {
@@ -427,6 +458,7 @@ func (f *fakeJFrogClient) UploadFile(_ context.Context, repoPath string, data []
 		return f.uploadErr
 	}
 	f.order = append(f.order, repoPath)
+	f.calls = append(f.calls, "upload "+repoPath)
 	f.objects[repoPath] = uploadedObject{data: data, contentType: contentType}
 	return nil
 }
@@ -434,6 +466,7 @@ func (f *fakeJFrogClient) UploadFile(_ context.Context, repoPath string, data []
 func (f *fakeJFrogClient) SetProperties(_ context.Context, repoPath string, props map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls = append(f.calls, "properties "+repoPath)
 	f.properties[repoPath] = props
 	return nil
 }
@@ -441,6 +474,7 @@ func (f *fakeJFrogClient) SetProperties(_ context.Context, repoPath string, prop
 func (f *fakeJFrogClient) VerifyDelivery(_ context.Context, repoPath string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls = append(f.calls, "verify "+repoPath)
 	f.verified = append(f.verified, repoPath)
 	return nil
 }

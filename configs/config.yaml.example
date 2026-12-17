@@ -315,9 +315,10 @@ jfrog_bridge:
   request_timeout: 60
   ecosystems:
     # JFrog-only fields:
-    #   layout (per ecosystem): maven   must match the repository type of catalog_repo
+    #   layout (per ecosystem): maven | pypi   must match the repository type of catalog_repo
     #   catalog_repo (per access): JFrog repository name
     # layout maven requires purl_type maven and discovery maven.
+    # layout pypi requires purl_type pypi and discovery package_index; it reindexes the repo after upload.
     java:
       discovery: maven
       purl_type: maven
@@ -333,7 +334,7 @@ jfrog_bridge:
       purl_type: pypi
       name_form: bare
       signature_suffix: ".asc"
-      layout: pypi                   # not available yet; keep disabled
+      layout: pypi
       access:
         remediated:
           enabled: false

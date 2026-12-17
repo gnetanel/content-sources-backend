@@ -303,6 +303,13 @@ func checkJFrogEntry(e ecosystemEntry) []string {
 		if e.Discovery != discoveryMaven {
 			problems = append(problems, "layout maven requires discovery maven")
 		}
+	case layoutPyPI:
+		if !strings.EqualFold(e.PurlType, "pypi") {
+			problems = append(problems, "layout pypi requires purl_type pypi")
+		}
+		if e.Discovery != discoveryPackageIndex {
+			problems = append(problems, "layout pypi requires discovery package_index")
+		}
 	case "":
 		problems = append(problems, "empty layout")
 	default:

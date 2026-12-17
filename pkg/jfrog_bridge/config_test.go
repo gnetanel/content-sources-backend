@@ -80,10 +80,13 @@ func TestLoadConfig_DefaultsJavaEntry(t *testing.T) {
 	_, err = sonatype.lookup("java-remediated", false)
 	require.NoError(t, err)
 
-	// python-remediated is disabled for both partners. JFrog cannot use it
-	// yet (no pypi layout), so it is dropped; Sonatype keeps it for simulate.
-	_, err = jfrog.lookup("python-remediated", true)
-	assert.Error(t, err)
+	// python-remediated is disabled for both partners and kept for simulate.
+	_, err = jfrog.lookup("python-remediated", false)
+	assert.ErrorContains(t, err, "disabled")
+	jfrogPy, err := jfrog.lookup("python-remediated", true)
+	require.NoError(t, err)
+	assert.Equal(t, layoutPyPI, jfrogPy.Layout)
+	assert.Equal(t, "redhat-partner-pypi-lightwell", jfrogPy.CatalogRepo)
 	_, err = sonatype.lookup("python-remediated", false)
 	assert.ErrorContains(t, err, "disabled")
 	py, err := sonatype.lookup("python-remediated", true)
@@ -154,6 +157,12 @@ func TestLoadConfig_JFrogChecks(t *testing.T) {
 			e.Access = map[string]config.BridgeAccess{"remediated": {Enabled: true}}
 		}, "empty catalog_repo"},
 		"maven layout needs maven purl": {func(e *config.BridgeEcosystem) { e.PurlType = "pypi" }, "layout maven requires purl_type maven"},
+		"pypi layout needs package_index": {func(e *config.BridgeEcosystem) {
+			e.Layout, e.PurlType = "pypi", "pypi"
+		}, "layout pypi requires discovery package_index"},
+		"pypi layout needs pypi purl": {func(e *config.BridgeEcosystem) {
+			e.Layout, e.Discovery, e.NameForm = "pypi", "package_index", "bare"
+		}, "layout pypi requires purl_type pypi"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -243,7 +252,7 @@ func TestPartnerNewHandler_ResolvesEcosystems(t *testing.T) {
 
 	jfrog, err := jfrogPartner.newHandler()
 	require.NoError(t, err)
-	assert.Equal(t, []string{"java-remediated"}, jfrog.Ecosystems().eventTypes())
+	assert.Equal(t, []string{"java-remediated", "python-remediated"}, jfrog.Ecosystems().eventTypes())
 
 	sonatype, err := sonatypePartner.newHandler()
 	require.NoError(t, err)
@@ -273,4 +282,17 @@ func TestLoadConfig_EmptyVEXURLFails(t *testing.T) {
 	_, err := resolveSonatype(ecos, shared)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "python-remediated: empty registry_vex_url")
+}
+
+func TestLoadConfig_JFrogPyPIEnabled(t *testing.T) {
+	ecos := defaultJFrogEcosystems()
+	py := ecos["python"]
+	py.Access = map[string]config.BridgeAccess{"remediated": {Enabled: true, CatalogRepo: "redhat-partner-pypi-lightwell"}}
+	ecos["python"] = py
+	set, err := resolveJFrog(ecos, defaultSharedRegistry())
+	require.NoError(t, err)
+	entry, err := set.lookup("python-remediated", false)
+	require.NoError(t, err)
+	assert.Equal(t, layoutPyPI, entry.Layout)
+	assert.Equal(t, "https://packages.redhat.com/lightwell/python/remediated", entry.RegistryURL)
 }
