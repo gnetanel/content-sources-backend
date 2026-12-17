@@ -208,7 +208,7 @@ func sonatypeExpectedKeys(t *testing.T, ctx context.Context, registry RegistryCl
 	require.NoError(t, err)
 	vexName, err := sonatypeVEXName(vexDoc.CVEID, vexDoc.Timestamp)
 	require.NoError(t, err)
-	coords, err := parseBOMCoordinates(sbomData, rem)
+	coords, err := parseBOMCoordinates(sbomData, rem, purlTypeMaven)
 	require.NoError(t, err)
 
 	base := bundleBasePath(coords)

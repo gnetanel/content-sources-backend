@@ -90,11 +90,11 @@ func (h *sonatypeHandler) Process(ctx context.Context, rem Remediation) error {
 	sbomASC := fs.SBOM.Signature
 
 	// 5. Derive the bucket layout from the SBOM and check it describes this artifact.
-	coords, err := parseBOMCoordinates(sbomData, rem)
+	coords, err := parseBOMCoordinates(sbomData, rem, fs.PurlType)
 	if err != nil {
 		return fmt.Errorf("SBOM coordinates: %w", err)
 	}
-	if err := validateCoordinates(coords, rem); err != nil {
+	if err := validateCoordinates(coords, rem, fs.PurlType); err != nil {
 		return fmt.Errorf("SBOM coordinates: %w", err)
 	}
 

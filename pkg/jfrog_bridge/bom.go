@@ -27,21 +27,32 @@ type bomComponent struct {
 }
 
 type bomDocument struct {
+	Metadata struct {
+		Component *bomComponent `json:"component"`
+	} `json:"metadata"`
 	Components []bomComponent `json:"components"`
 }
 
-// parseBOMCoordinates reads the component a CycloneDX SBOM describes from its
-// top-level components array. The ecosystem is the purl type; namespace, name
-// and version come from the component's group, name and version fields (group
-// wins over the purl namespace).
-func parseBOMCoordinates(sbom []byte, rem Remediation) (bomCoordinates, error) {
+// parseBOMCoordinates reads the component a CycloneDX SBOM describes. The
+// subject is metadata.component when it names this release, otherwise it is
+// selected from the top-level components array. The ecosystem is the purl
+// type; namespace, name and version come from the component's group, name and
+// version fields (group wins over the purl namespace). purlType selects how
+// names are compared (PEP 503 for pypi).
+func parseBOMCoordinates(sbom []byte, rem Remediation, purlType string) (bomCoordinates, error) {
 	var doc bomDocument
 	if err := json.Unmarshal(sbom, &doc); err != nil {
 		return bomCoordinates{}, fmt.Errorf("parse SBOM: %w", err)
 	}
-	comp, err := selectBOMComponent(doc.Components, rem)
-	if err != nil {
-		return bomCoordinates{}, err
+	var comp bomComponent
+	if doc.Metadata.Component != nil && componentMatches(*doc.Metadata.Component, rem, purlType) {
+		comp = *doc.Metadata.Component
+	} else {
+		var err error
+		comp, err = selectBOMComponent(doc.Components, rem, purlType)
+		if err != nil {
+			return bomCoordinates{}, err
+		}
 	}
 	if comp.Purl == "" {
 		return bomCoordinates{}, fmt.Errorf("SBOM component purl is missing")
@@ -79,10 +90,15 @@ func parseBOMCoordinates(sbom []byte, rem Remediation) (bomCoordinates, error) {
 	return coords, nil
 }
 
+// componentMatches reports whether a component names the notification release.
+func componentMatches(c bomComponent, rem Remediation, purlType string) bool {
+	return namesEqual(purlType, c.Name, rem.Name) && c.Version == rem.Version && (c.Group == "" || c.Group == rem.Namespace)
+}
+
 // selectBOMComponent picks the subject from the components array: a single
 // entry is taken as-is; otherwise the entry matching the notification
 // coordinates must be unique.
-func selectBOMComponent(components []bomComponent, rem Remediation) (bomComponent, error) {
+func selectBOMComponent(components []bomComponent, rem Remediation, purlType string) (bomComponent, error) {
 	if len(components) == 0 {
 		return bomComponent{}, fmt.Errorf("SBOM has no components")
 	}
@@ -92,7 +108,7 @@ func selectBOMComponent(components []bomComponent, rem Remediation) (bomComponen
 	var match bomComponent
 	matches := 0
 	for _, c := range components {
-		if c.Name == rem.Name && c.Version == rem.Version && (c.Group == "" || c.Group == rem.Namespace) {
+		if componentMatches(c, rem, purlType) {
 			match = c
 			matches++
 		}
@@ -116,8 +132,13 @@ func validatePathSegment(label, seg string) error {
 
 // validateCoordinates ensures the SBOM describes the artifact named in the
 // Kafka notification, so a bundle is never uploaded under the wrong path.
-func validateCoordinates(coords bomCoordinates, rem Remediation) error {
-	if coords.Name != rem.Name {
+// Names are compared for purlType (PEP 503 for pypi), and the SBOM purl type
+// must be purlType.
+func validateCoordinates(coords bomCoordinates, rem Remediation, purlType string) error {
+	if !strings.EqualFold(coords.Ecosystem, purlType) {
+		return fmt.Errorf("SBOM purl type %q does not match %q", coords.Ecosystem, purlType)
+	}
+	if !namesEqual(purlType, coords.Name, rem.Name) {
 		return fmt.Errorf("SBOM name %q does not match notification artifact %q", coords.Name, rem.Name)
 	}
 	if coords.Version != rem.Version {
